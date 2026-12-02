@@ -1,8 +1,3 @@
-import subprocess
-
-
-
-
 class graphss():
 	
 	def __init__(self,path):
@@ -17,29 +12,27 @@ class graphss():
 		
 		
 	def get_Instances(self):
-	
+		groups = {(bursty, five_ghz): [] for bursty in (False, True) for five_ghz in (False, True)}
 		try:
-			self.Bursty_24g = subprocess.check_output(['cat ' + self.txt_Path + ' | grep BURSTY | grep -v 5G'], shell = True)
-		except Exception:
-			self.Bursty_24g = ''
-			
-		try:	
-			self.noBursty_24g = subprocess.check_output(['cat ' + self.txt_Path + ' | grep -v BURSTY | grep -v 5G | grep -v DISCONNECTED'], shell = True)
-		except Exception:
-			self.noBursty_24 = ''
-			
-			
-		try:
-			self.Bursty_5g = subprocess.check_output(['cat ' + self.txt_Path + ' | grep BURSTY | grep 5G '], shell = True, stderr=subprocess.STDOUT)
-		except Exception:
-			self.Bursty_5g = ''
-			
-		try:
-			self.noBursty_5g = subprocess.check_output(['cat ' + self.txt_Path + ' | grep -v BURSTY | grep 5G | grep -v DISCONNECTED'], shell = True)
-		except Exception:
-			self.noBursty_5g = ''
-			
-			
+			# Read the supplied path directly so filenames are never interpreted by a shell.
+			with open(self.txt_Path, "rb") as log_file:
+				lines = log_file.readlines()
+		except OSError:
+			lines = []
+
+		for line in lines:
+			bursty = b"BURSTY" in line
+			if not bursty and b"DISCONNECTED" in line:
+				continue
+			five_ghz = b"5G" in line
+			groups[bursty, five_ghz].append(line if line.endswith(b"\n") else line + b"\n")
+
+		# Preserve the legacy result types for callers of this loader.
+		self.Bursty_24g = b"".join(groups[True, False]) or ""
+		self.noBursty_24g = b"".join(groups[False, False]) or ""
+		self.Bursty_5g = b"".join(groups[True, True]) or ""
+		self.noBursty_5g = b"".join(groups[False, True]) or ""
+
 	def average_per_Attackstr(self,name,string_of_Output):
 	
 		diferrent_Values = []

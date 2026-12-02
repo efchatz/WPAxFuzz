@@ -19,6 +19,7 @@ from cli_input import read_menu_choice, read_mode
 from cli_menu import choose_frame, clear_screen
 from fuzzer_init import ConfigError, FuzzerConfig, load_config
 from Logging import LogFiles
+from src.graphs import graphss
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -281,6 +282,33 @@ class LoggingTests(unittest.TestCase):
                             self.assertNotIn("first session", second_path.read_text())
             finally:
                 os.chdir(previous_directory)
+
+
+class ReportLoadingTests(unittest.TestCase):
+    def test_reads_report_path_as_data_without_running_commands(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "report with spaces & notes $(example).txt"
+            path.write_bytes(
+                b"first 5G BURSTY\n"
+                b"example DISCONNECTED\n"
+                b"second BURSTY\n"
+                b"third 5G\n"
+                b"fourth"
+            )
+            with patch("subprocess.Popen", side_effect=AssertionError("unexpected subprocess")):
+                report = graphss(str(path))
+            self.assertEqual(report.Bursty_5g, b"first 5G BURSTY\n")
+            self.assertEqual(report.Bursty_24g, b"second BURSTY\n")
+            self.assertEqual(report.noBursty_5g, b"third 5G\n")
+            self.assertEqual(report.noBursty_24g, b"fourth\n")
+
+    def test_missing_report_leaves_all_groups_empty(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = graphss(str(Path(directory) / "missing.txt"))
+        self.assertEqual(
+            (report.Bursty_24g, report.noBursty_24g, report.Bursty_5g, report.noBursty_5g),
+            ("", "", "", ""),
+        )
 
 
 class ImportTests(unittest.TestCase):
