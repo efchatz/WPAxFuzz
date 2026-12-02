@@ -1,5 +1,14 @@
 def main():
-    # Load runtime dependencies and configuration only when starting the CLI.
+    import sys
+    from fuzzer_init import ConfigError, load_config
+
+    try:
+        targeted_AP, att_interface, targeted_STA, real_ap_ssid = load_config()
+    except ConfigError as error:
+        print(f"Configuration error: {error}", file=sys.stderr)
+        return 2
+
+    # Load Wi-Fi dependencies only when starting the CLI.
     import subprocess
     from Mngmt_frames.Beacon import Beacon
     from Mngmt_frames.AssoReq import AssoReq
@@ -14,11 +23,9 @@ def main():
     from Msgs_colors import bcolors
     from Ctrl_frames.ControlFrames import ControlFrames
     from Data_frames.DataFrames import DataFrames
-    from fuzzer_init import att_interface, real_ap_ssid, targeted_AP, targeted_STA
     from time import sleep
     import threading
     import settings
-    import sys
     import os
     import ascii_art
 

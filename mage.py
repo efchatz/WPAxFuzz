@@ -1,5 +1,14 @@
+import sys
+
+from fuzzer_init import ConfigError, load_config
+
+try:
+    targeted_AP, att_interface, targeted_STA, _ = load_config()
+except ConfigError as error:
+    print(f"Configuration error: {error}", file=sys.stderr)
+    raise SystemExit(2) from None
+
 from scapy.all import sendp
-from fuzzer_init import *
 from Mngmt_frames.Construct_frame_fields import NUM_OF_FRAMES_TO_SEND
 from Msgs_colors import bcolors
 from Connection_monitors.DeauthMonitor import DeauthMon
