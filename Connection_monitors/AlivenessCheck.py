@@ -1,3 +1,5 @@
+from ipaddress import IPv4Address
+
 import settings
 import threading
 from time import sleep
@@ -66,6 +68,30 @@ class AllvCheck(threading.Thread):
                 print('Could not retrieve your IP address! Retrying in 3s.')
                 sleep(3)
         
+    def _lookup_arp_ipv4(self):
+        try:
+            entries = subprocess.check_output(
+                ["arp", "-a"], encoding="utf-8", errors="replace"
+            )
+        except (OSError, subprocess.CalledProcessError):
+            print('arp -a exception.')
+            return None
+
+        target = self.targeted_STA.casefold()
+        for entry in entries.splitlines():
+            fields = entry.split()
+            # Match the MAC column and validate the address before it reaches ping.
+            if len(fields) < 4 or fields[2] != "at" or fields[3].casefold() != target:
+                continue
+            address = fields[1]
+            if not (address.startswith("(") and address.endswith(")")):
+                continue
+            try:
+                return str(IPv4Address(address[1:-1]))
+            except ValueError:
+                continue
+        return None
+
     def find_IP_of_STA(self, ip_prefix):
         temp = ip_prefix
         print('\n\n' + bcolors.OKGREEN + '----Pinging all hosts with an IP prefix of: ' + ip_prefix + '.xx----' + bcolors.ENDC)
@@ -79,13 +105,8 @@ class AllvCheck(threading.Thread):
                 except:
                     print('Catched. Most likely your WNIC has stopped working!')		
                 ip_prefix = temp	
-                try:	
-                    sta_Ip = subprocess.check_output(['arp -a | grep '+ self.targeted_STA +' | tr -d "()" | cut -d " " -f2'], shell=True)
-                    sta_Ip = sta_Ip[:-1].decode("utf-8")
-                except Exception as e :
-                    print('arp -a exception.')
-                    sta_Ip = '1'	
-                if len(sta_Ip) > 5:
+                sta_Ip = self._lookup_arp_ipv4()
+                if sta_Ip is not None:
                     print('\nRetrieved IP of MAC: ' + self.targeted_STA + '   is   ' + sta_Ip + '\n' )
                     found = 1
                     responsive = self.pingg(sta_Ip)

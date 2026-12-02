@@ -17,6 +17,7 @@ from unittest.mock import Mock, patch
 import fuzz
 from cli_input import read_menu_choice, read_mode
 from cli_menu import choose_frame, clear_screen
+from Connection_monitors.AlivenessCheck import AllvCheck
 from fuzzer_init import ConfigError, FuzzerConfig, load_config
 from Logging import LogFiles
 from src.graphs import graphss
@@ -228,6 +229,40 @@ class RenderingTests(unittest.TestCase):
                         with patch.object(output, "isatty", return_value=is_terminal):
                             clear_screen()
                     self.assertEqual(output.getvalue(), expected)
+
+
+class ArpLookupTests(unittest.TestCase):
+    def test_matches_only_the_mac_column_and_returns_an_ipv4_address(self):
+        entries = (
+            "aa:bb:cc:dd:ee:ff (192.0.2.1) at 00:11:22:33:44:55 on eth0\n"
+            "? (192.0.2.2) at AA:BB:CC:DD:EE:FF [ether] on eth0\n"
+        )
+        monitor = AllvCheck("aa:bb:cc:dd:ee:ff", "fuzzing")
+        with patch("subprocess.check_output", return_value=entries) as command:
+            self.assertEqual(monitor._lookup_arp_ipv4(), "192.0.2.2")
+        command.assert_called_once_with(["arp", "-a"], encoding="utf-8", errors="replace")
+
+    def test_malformed_rows_and_nonmatching_macs_are_ignored(self):
+        entries = (
+            "unstructured output\n"
+            "? (not-an-address) at aa:bb:cc:dd:ee:ff on eth0\n"
+            "? 192.0.2.9 at aa:bb:cc:dd:ee:ff on eth0\n"
+            "? (192.0.2.10) at 11:22:33:44:55:66 on eth0\n"
+        )
+        with patch("subprocess.check_output", return_value=entries):
+            self.assertIsNone(AllvCheck("aa:bb:cc:dd:ee:ff", "fuzzing")._lookup_arp_ipv4())
+
+    def test_configured_mac_is_never_passed_to_the_command(self):
+        monitor = AllvCheck("aa:bb:cc:dd:ee:ff; example", "fuzzing")
+        with patch("subprocess.check_output", return_value="") as command:
+            self.assertIsNone(monitor._lookup_arp_ipv4())
+        command.assert_called_once_with(["arp", "-a"], encoding="utf-8", errors="replace")
+
+    def test_unavailable_arp_command_returns_no_address(self):
+        monitor = AllvCheck("aa:bb:cc:dd:ee:ff", "fuzzing")
+        with patch("subprocess.check_output", side_effect=FileNotFoundError):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertIsNone(monitor._lookup_arp_ipv4())
 
 
 class LoggingTests(unittest.TestCase):
