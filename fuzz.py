@@ -46,15 +46,7 @@ def main():
         print('Type "standard" for the standard mode')
         print('Type "random" for the random mode\n\n')
         mode = input('Enter a choice: ').lower()
-        if mode == 'standard' or mode == 'random':
-            Aliveness = AllvCheck(targeted_STA, 'fuzzing')
-            Aliveness.start()
-            while not settings.retrieving_IP:
-                if settings.IP_not_alive:
-                    os._exit(0)
-            sleep(10)
-            subprocess.call(['clear'], shell=True)
-        else:
+        if mode not in ('standard', 'random'):
             print(bcolors.FAIL + '\nNo such mode :(' + bcolors.ENDC)
             os._exit(0)
         subprocess.call(['clear'], shell=True)
@@ -68,11 +60,24 @@ def main():
         print('6) Reassociation request frames')
         print('7) Reassociation response frames')
         print('8) Authentication frames\n\n')
+        frame_input = input('Select a frame to fuzz: ')
         try:
-            choice2 = int(input('Select a frame to fuzz: '))
-        except:
+            choice2 = int(frame_input)
+        except ValueError:
             print('\n' + bcolors.FAIL + 'Only integer inputs accepted' + bcolors.ENDC)
-            os._exit(0)
+            return 2
+        if not 1 <= choice2 <= 8:
+            print(bcolors.FAIL + '\nNo such choice :(' + bcolors.ENDC)
+            return 2
+
+        # Validate the frame choice before starting background monitors.
+        Aliveness = AllvCheck(targeted_STA, 'fuzzing')
+        Aliveness.start()
+        while not settings.retrieving_IP:
+            if settings.IP_not_alive:
+                os._exit(0)
+        sleep(10)
+        subprocess.call(['clear'], shell=True)
         Deauth_monitor = DeauthMon(targeted_AP, targeted_STA, att_interface)
         Deauth_monitor.start()
         if choice2 == 1:
