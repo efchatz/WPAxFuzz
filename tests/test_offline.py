@@ -265,6 +265,33 @@ class ArpLookupTests(unittest.TestCase):
                 self.assertIsNone(monitor._lookup_arp_ipv4())
 
 
+class MonitorPingTests(unittest.TestCase):
+    def setUp(self):
+        self.monitor = AllvCheck("aa:bb:cc:dd:ee:ff", "fuzzing")
+
+    def test_return_code_controls_the_reply_status(self):
+        for status, expected in ((0, "found"), (1, "notfound")):
+            with self.subTest(status=status):
+                with patch("subprocess.call", return_value=status) as command:
+                    self.assertEqual(self.monitor.pingg("192.0.2.1"), expected)
+                command.assert_called_once_with(
+                    ["ping", "-f", "-c", "1", "-W", "1", "192.0.2.1"],
+                    stdout=subprocess.DEVNULL,
+                )
+
+    def test_launch_failure_reports_the_existing_error_status(self):
+        with patch("subprocess.call", side_effect=FileNotFoundError("ping not found")):
+            with self.assertLogs("Connection_monitors.AlivenessCheck", level="ERROR") as log:
+                self.assertEqual(self.monitor.pingg("192.0.2.1"), "1")
+        self.assertIn("ping not found", log.output[0])
+
+    def test_invalid_address_does_not_launch_a_command(self):
+        with patch("subprocess.call") as command:
+            with self.assertLogs("Connection_monitors.AlivenessCheck", level="ERROR"):
+                self.assertEqual(self.monitor.pingg("192.0.2.1; example"), "1")
+        command.assert_not_called()
+
+
 class LoggingTests(unittest.TestCase):
     def test_creates_directories_and_appends_timestamped_entries(self):
         previous_directory = Path.cwd()

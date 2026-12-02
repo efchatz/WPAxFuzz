@@ -1,4 +1,5 @@
 from ipaddress import IPv4Address
+import logging
 
 import settings
 import threading
@@ -6,6 +7,18 @@ from time import sleep
 from Msgs_colors import bcolors
 import subprocess
 import os
+
+
+logger = logging.getLogger(__name__)
+
+
+def _ping_ipv4(address, wait):
+    # Validate the address before handing it to the executable as an argument.
+    target = str(IPv4Address(address))
+    return subprocess.call(
+        ["ping", "-f", "-c", "1", "-W", wait, target],
+        stdout=subprocess.DEVNULL,
+    )
 
 
 class AllvCheck(threading.Thread):
@@ -49,13 +62,12 @@ class AllvCheck(threading.Thread):
  
     def pingg(self, sta_Ip):
         try:
-            sa = subprocess.check_output(['ping -f -c 1 -W 1 ' + sta_Ip + ' > /dev/null && echo found || echo notfound'], shell=True)
-            sa = sa[:-1]
-            return sa.decode("utf-8")
-        except Exception as e:
-            logger.exception(str(e))
-            return '1'        
-            
+            status = _ping_ipv4(sta_Ip, "1")
+        except (OSError, ValueError):
+            logger.exception("Could not run the station ping")
+            return '1'
+        return 'found' if status == 0 else 'notfound'
+
     def find_LAN_prefix(self):
         while True:
             print("\n\n" + bcolors.OKGREEN + '----Retrieving your IP address----' + bcolors.ENDC)
@@ -101,9 +113,9 @@ class AllvCheck(threading.Thread):
             for i in range(1,254):
                 ip_prefix += '.' + str(i)
                 try:
-                    subprocess.call(['ping -f -c 1 -W 0.01 ' + ip_prefix + ' > /dev/null '], shell=True)
-                except:
-                    print('Catched. Most likely your WNIC has stopped working!')		
+                    _ping_ipv4(ip_prefix, "0.01")
+                except (OSError, ValueError):
+                    logger.exception("Could not run the address discovery ping")
                 ip_prefix = temp	
                 sta_Ip = self._lookup_arp_ipv4()
                 if sta_Ip is not None:
