@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import fuzz
+from cli_input import read_menu_choice, read_mode
 from fuzzer_init import ConfigError, FuzzerConfig, load_config
 from Logging import LogFiles
 
@@ -126,8 +127,10 @@ class MenuTests(unittest.TestCase):
                         self.assertEqual(fuzz.main(), 2)
                     self.assertIn(diagnostic, output.getvalue())
 
-    def test_keyboard_interrupt_propagates_from_numeric_prompts(self):
-        for prefix, _ in self.numeric_prompts:
+    def test_keyboard_interrupt_propagates_from_all_prompts(self):
+        prefixes = [prefix for prefix, _ in self.numeric_prompts]
+        prefixes.extend((menu,) for menu in ("1", "3", "4"))
+        for prefix in prefixes:
             with self.subTest(prefix=prefix):
                 with patch("builtins.input", side_effect=(*prefix, KeyboardInterrupt)):
                     with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(KeyboardInterrupt):
@@ -136,7 +139,33 @@ class MenuTests(unittest.TestCase):
     def test_parser_accepts_first_and_last_choices(self):
         for response, expected in ((" 1 ", 1), ("16", 16)):
             with self.subTest(response=response), patch("builtins.input", return_value=response):
-                self.assertEqual(fuzz.read_menu_choice("Pick: ", 16), expected)
+                self.assertEqual(read_menu_choice("Pick: ", 16), expected)
+
+
+    def test_mode_errors_return_status_two_before_starting_monitors(self):
+        for menu in ("1", "3", "4"):
+            for response in ("", "unsupported"):
+                with self.subTest(menu=menu, response=response):
+                    with patch("builtins.input", side_effect=(menu, response)):
+                        with contextlib.redirect_stdout(io.StringIO()) as output:
+                            self.assertEqual(fuzz.main(), 2)
+                    self.assertIn("No such mode", output.getvalue())
+
+    def test_modes_are_case_insensitive_and_ignore_surrounding_whitespace(self):
+        for response, expected in ((" STANDARD ", "standard"), (" RaNdOm ", "random")):
+            with self.subTest(response=response), patch("builtins.input", return_value=response):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(read_mode(), expected)
+
+    def test_closed_input_returns_status_two_from_all_prompts(self):
+        prefixes = [prefix for prefix, _ in self.numeric_prompts]
+        prefixes.extend((menu,) for menu in ("1", "3", "4"))
+        for prefix in prefixes:
+            with self.subTest(prefix=prefix):
+                with patch("builtins.input", side_effect=(*prefix, EOFError)):
+                    with contextlib.redirect_stdout(io.StringIO()) as output:
+                        self.assertEqual(fuzz.main(), 2)
+                self.assertIn("No input received", output.getvalue())
 
 
 class LoggingTests(unittest.TestCase):

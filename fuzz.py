@@ -1,20 +1,7 @@
-def read_menu_choice(prompt, last_choice):
-    from Msgs_colors import bcolors
-
-    response = input(prompt)
-    try:
-        choice = int(response)
-    except ValueError:
-        print('\n' + bcolors.FAIL + 'Only integer inputs accepted' + bcolors.ENDC)
-        return None
-    if not 1 <= choice <= last_choice:
-        print(bcolors.FAIL + '\nNo such choice :(' + bcolors.ENDC)
-        return None
-    return choice
-
-
 def main():
     import sys
+
+    from cli_input import read_direction, read_menu_choice, read_mode
     from fuzzer_init import ConfigError, load_config
 
     try:
@@ -61,12 +48,9 @@ def main():
     if choice == 1:
         subprocess.call(['clear'], shell=True)
         print(ascii_art.mngmt_frames)
-        print('Type "standard" for the standard mode')
-        print('Type "random" for the random mode\n\n')
-        mode = input('Enter a choice: ').lower()
-        if mode not in ('standard', 'random'):
-            print(bcolors.FAIL + '\nNo such mode :(' + bcolors.ENDC)
-            os._exit(0)
+        mode = read_mode()
+        if mode is None:
+            return 2
         subprocess.call(['clear'], shell=True)
         print(ascii_art.mngmt_frames)
         print('Which frames would you like to fuzz?')
@@ -93,9 +77,7 @@ def main():
             subprocess.call(['clear'], shell=True)
             print(direction_banners[choice2])
             print(ascii_art.wifi)
-            print("1) Target the STA and impersonate the AP")
-            print("2) Target the AP and impersonate the STA\n\n")
-            direction = read_menu_choice('Select a frame to fuzz: ', 2)
+            direction = read_direction()
             if direction is None:
                 return 2
 
@@ -179,17 +161,12 @@ def main():
     elif choice == 3:
         subprocess.call(['clear'], shell=True)
         print(ascii_art.control_frames)
-        print('Type "standard" for the standard mode')
-        print('Type "random" for the random mode\n\n')
-        mode = input('Enter a choice: ').lower()
-        if mode not in ('standard', 'random'):
-            print(bcolors.FAIL + '\nNo such mode :(' + bcolors.ENDC)
-            os._exit(0)
+        mode = read_mode()
+        if mode is None:
+            return 2
         subprocess.call(['clear'], shell=True)
         print(ascii_art.control_frames)
-        print("1) Target the STA and impersonate the AP")
-        print("2) Target the AP and impersonate the STA\n\n")
-        direction = read_menu_choice('Select a frame to fuzz: ', 2)
+        direction = read_direction()
         if direction is None:
             return 2
         subprocess.call(['clear'], shell=True)
@@ -250,17 +227,12 @@ def main():
     elif choice == 4:
         subprocess.call(['clear'], shell=True)
         print(ascii_art.data_frames)
-        print('Type "standard" for the standard mode')
-        print('Type "random" for the random mode\n\n')
-        mode = input('Enter a choice: ').lower()
-        if mode not in ('standard', 'random'):
-            print(bcolors.FAIL + '\nNo such mode :(' + bcolors.ENDC)
-            os._exit(0)
+        mode = read_mode()
+        if mode is None:
+            return 2
         subprocess.call(['clear'], shell=True)
         print(ascii_art.data_frames)
-        print("1) Target the STA and impersonate the AP")
-        print("2) Target the AP and impersonate the STA\n\n")
-        direction = read_menu_choice('Select a frame to fuzz: ', 2)
+        direction = read_direction()
         if direction is None:
             return 2
         subprocess.call(['clear'], shell=True)
