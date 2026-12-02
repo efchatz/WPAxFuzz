@@ -1,29 +1,33 @@
 from datetime import datetime
-import subprocess
+from pathlib import Path
 
 
 class LogFiles:
     def __init__(self):
-        now = datetime.now()
-        self.folder_name_mngmt = datetime.now().strftime("fuzz_mngmt_frames")
-        self.folder_name_ctrl = datetime.now().strftime("fuzz_ctrl_frames")
-        self.folder_name_data = datetime.now().strftime("fuzz_data_frames")
-        self.folder_path_mngmt = 'Logs/' + self.folder_name_mngmt
-        self.folder_path_ctrl = 'Logs/' + self.folder_name_ctrl
-        self.folder_path_data = 'Logs/' + self.folder_name_data
-        self.is_alive_path_mngmt = self.folder_path_mngmt + datetime.now().strftime(f"/Aliveness_check_%d-%m-%y__%H:%M:%S")
-        self.is_alive_path_ctrl = self.folder_path_ctrl + datetime.now().strftime(f"/Aliveness_check_%d-%m-%y__%H:%M:%S")
-        self.is_alive_path_data = self.folder_path_data + datetime.now().strftime(f"/Aliveness_check_%d-%m-%y__%H:%M:%S")
-        self.frames_till_disr_mngmt = self.folder_path_mngmt + datetime.now().strftime(f"/frames_till_disr_%d-%m-%y__%H:%M:%S")
-        self.frames_till_disr_ctrl = self.folder_path_ctrl + datetime.now().strftime(f"/frames_till_disr_%d-%m-%y__%H:%M:%S")
-        self.frames_till_disr_data = self.folder_path_data + datetime.now().strftime(f"/frames_till_disr_%d-%m-%y__%H:%M:%S")
-        subprocess.call(['mkdir -m 777 -p Logs'], shell = True)
-        subprocess.call(['mkdir -m 777 -p ' + self.folder_path_mngmt], shell = True)
-        subprocess.call(['mkdir -m 777 -p ' + self.folder_path_ctrl], shell = True)
-        subprocess.call(['mkdir -m 777 -p ' + self.folder_path_data], shell = True)
+        # Use the same timestamp for every log path in this session.
+        timestamp = datetime.now().strftime("%d-%m-%y__%H-%M-%S")
+        self.folder_name_mngmt = "fuzz_mngmt_frames"
+        self.folder_name_ctrl = "fuzz_ctrl_frames"
+        self.folder_name_data = "fuzz_data_frames"
+
+        root = Path("Logs")
+        management = root / self.folder_name_mngmt
+        control = root / self.folder_name_ctrl
+        data = root / self.folder_name_data
+        for directory in (management, control, data):
+            directory.mkdir(parents=True, exist_ok=True)
+
+        self.folder_path_mngmt = management.as_posix()
+        self.folder_path_ctrl = control.as_posix()
+        self.folder_path_data = data.as_posix()
+        self.is_alive_path_mngmt = (management / f"Aliveness_check_{timestamp}").as_posix()
+        self.is_alive_path_ctrl = (control / f"Aliveness_check_{timestamp}").as_posix()
+        self.is_alive_path_data = (data / f"Aliveness_check_{timestamp}").as_posix()
+        self.frames_till_disr_mngmt = (management / f"frames_till_disr_{timestamp}").as_posix()
+        self.frames_till_disr_ctrl = (control / f"frames_till_disr_{timestamp}").as_posix()
+        self.frames_till_disr_data = (data / f"frames_till_disr_{timestamp}").as_posix()
 
     def logging_conn_loss(self, reason, write_to):
-        f = open(write_to, "a")
-        now = datetime.now()
-        f.write(now.strftime("%H:%M:%S") + ": " + reason)
-        f.close()
+        timestamp = datetime.now().strftime("%H:%M:%S")
+        with open(write_to, "a") as log:
+            log.write(f"{timestamp}: {reason}")
