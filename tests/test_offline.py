@@ -1,0 +1,164 @@
+"""Run from the repository root with python -m unittest discover -s tests."""
+
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+from types import ModuleType
+import unittest
+from unittest.mock import Mock, patch
+
+import fuzz
+from fuzzer_init import ConfigError, FuzzerConfig, load_config
+from Logging import LogFiles
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG = FuzzerConfig("example-ap", "example-interface", "example-station", "caf\u00e9")
+
+
+class ConfigurationTests(unittest.TestCase):
+    def test_loads_utf8_configuration_using_existing_keys(self):
+        data = {
+            "AP_info": {"AP_MAC_ADDRESS": CONFIG.targeted_AP, "AP_SSID": CONFIG.real_ap_ssid},
+            "ATT_interface_info": {"ATTACKING_INTERFACE": CONFIG.att_interface},
+            "STA_info": {"TARGETED_STA_MAC_ADDRESS": CONFIG.targeted_STA},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            self.assertEqual(load_config(path), CONFIG)
+
+    def test_invalid_configuration_reports_the_problem(self):
+        cases = (
+            (b"\xff", "expected UTF-8"),
+            (b"{", "config.json:1:2"),
+            (b"[]", "expected a JSON object"),
+            (b"{}", "missing section AP_info"),
+            (b'{"AP_info":[]}', "AP_info must be a JSON object"),
+            (b'{"AP_info":{}}', "missing field AP_info.AP_MAC_ADDRESS"),
+            (b'{"AP_info":{"AP_MAC_ADDRESS":42}}', "AP_info.AP_MAC_ADDRESS must be a string"),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            for content, diagnostic in cases:
+                with self.subTest(content=content):
+                    path.write_bytes(content)
+                    with self.assertRaises(ConfigError) as error:
+                        load_config(path)
+                    self.assertIn(diagnostic, str(error.exception))
+
+    def test_both_entry_points_report_a_missing_default_config(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for script in ("fuzz.py", "mage.py"):
+                with self.subTest(script=script):
+                    result = subprocess.run(
+                        [sys.executable, "-B", "-W", "error", str(ROOT / script)],
+                        cwd=directory, capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("Configuration error: src/config.json:", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+
+
+class MenuTests(unittest.TestCase):
+    def setUp(self):
+        # Fail immediately if invalid input reaches a monitor or frame handler.
+        dependencies = {
+            "Mngmt_frames.Beacon": "Beacon",
+            "Mngmt_frames.AssoReq": "AssoReq",
+            "Mngmt_frames.AssoResp": "AssoResp",
+            "Mngmt_frames.Authentication": "Authentication",
+            "Mngmt_frames.Probe_request": "ProbeReq",
+            "Mngmt_frames.Probe_response": "Proberesp",
+            "Mngmt_frames.ReassoReq": "ReassoReq",
+            "Mngmt_frames.ReassoResp": "ReassoResp",
+            "Connection_monitors.DeauthMonitor": "DeauthMon",
+            "Connection_monitors.AlivenessCheck": "AllvCheck",
+            "Ctrl_frames.ControlFrames": "ControlFrames",
+            "Data_frames.DataFrames": "DataFrames",
+        }
+        stubs = {}
+        for module_name, class_name in dependencies.items():
+            module = ModuleType(module_name)
+            setattr(module, class_name, Mock(side_effect=AssertionError(class_name)))
+            stubs[module_name] = module
+
+        for patcher in (
+            patch.dict(sys.modules, stubs),
+            patch("fuzzer_init.load_config", return_value=CONFIG),
+            patch("subprocess.call"),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_invalid_menu_inputs_return_status_two(self):
+        cases = (
+            (["bad"], "Only integer inputs accepted"),
+            (["0"], "No such choice"),
+            (["1", "standard", "bad"], "Only integer inputs accepted"),
+            (["1", "standard", "9"], "No such choice"),
+        )
+        for inputs, diagnostic in cases:
+            with self.subTest(inputs=inputs), patch("builtins.input", side_effect=inputs):
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(fuzz.main(), 2)
+                self.assertIn(diagnostic, output.getvalue())
+
+    def test_keyboard_interrupt_propagates_from_both_menus(self):
+        for inputs in ([KeyboardInterrupt], ["1", "standard", KeyboardInterrupt]):
+            with self.subTest(inputs=inputs), patch("builtins.input", side_effect=inputs):
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(KeyboardInterrupt):
+                    fuzz.main()
+
+
+class LoggingTests(unittest.TestCase):
+    def test_creates_directories_and_appends_timestamped_entries(self):
+        previous_directory = Path.cwd()
+        with tempfile.TemporaryDirectory() as directory:
+            try:
+                os.chdir(directory)
+                logs = LogFiles()
+                LogFiles()
+                timestamps = set()
+                for category in ("mngmt", "ctrl", "data"):
+                    folder = Path(getattr(logs, f"folder_path_{category}"))
+                    self.assertTrue(folder.is_dir())
+                    for attribute, prefix in (
+                        ("is_alive_path", "Aliveness_check_"),
+                        ("frames_till_disr", "frames_till_disr_"),
+                    ):
+                        path = Path(getattr(logs, f"{attribute}_{category}"))
+                        self.assertEqual(path.parent, folder)
+                        self.assertTrue(path.name.startswith(prefix))
+                        timestamps.add(path.name[len(prefix):])
+                        logs.logging_conn_loss("first\n", path)
+                        logs.logging_conn_loss("second\n", path)
+                        self.assertRegex(path.read_text(), r"\A\d\d:\d\d:\d\d: first\n\d\d:\d\d:\d\d: second\n\Z")
+                self.assertEqual(len(timestamps), 1)
+            finally:
+                os.chdir(previous_directory)
+
+
+class ImportTests(unittest.TestCase):
+    def test_importing_cli_is_quiet(self):
+        with patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
+            with patch("builtins.open", side_effect=AssertionError("unexpected file read")):
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    module = runpy.run_path(str(ROOT / "fuzz.py"))
+        self.assertEqual(output.getvalue(), "")
+        self.assertTrue(callable(module["main"]))
+
+    def test_banner_source_loads_with_warnings_as_errors(self):
+        # Compile from source so cached bytecode cannot hide a syntax warning.
+        result = subprocess.run(
+            [sys.executable, "-B", "-W", "error", str(ROOT / "ascii_art.py")],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
