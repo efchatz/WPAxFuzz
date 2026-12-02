@@ -1,3 +1,18 @@
+def read_menu_choice(prompt, last_choice):
+    from Msgs_colors import bcolors
+
+    response = input(prompt)
+    try:
+        choice = int(response)
+    except ValueError:
+        print('\n' + bcolors.FAIL + 'Only integer inputs accepted' + bcolors.ENDC)
+        return None
+    if not 1 <= choice <= last_choice:
+        print(bcolors.FAIL + '\nNo such choice :(' + bcolors.ENDC)
+        return None
+    return choice
+
+
 def main():
     import sys
     from fuzzer_init import ConfigError, load_config
@@ -40,12 +55,8 @@ def main():
     print('3) Fuzz Control Frames')
     print('4) Fuzz Data Frames '+ bcolors.WARNING + '(BETA)' + bcolors.ENDC)
     print('5) DoS attack module\n\n')
-    menu_input = input('Enter a choice: ')
-    try:
-        choice = int(menu_input)
-    except ValueError:
-        print('\n' + bcolors.FAIL + 'Only integer inputs accepted' + bcolors.ENDC)
-        # Report invalid input to the calling shell.
+    choice = read_menu_choice('Enter a choice: ', 5)
+    if choice is None:
         return 2
     if choice == 1:
         subprocess.call(['clear'], shell=True)
@@ -67,15 +78,26 @@ def main():
         print('6) Reassociation request frames')
         print('7) Reassociation response frames')
         print('8) Authentication frames\n\n')
-        frame_input = input('Select a frame to fuzz: ')
-        try:
-            choice2 = int(frame_input)
-        except ValueError:
-            print('\n' + bcolors.FAIL + 'Only integer inputs accepted' + bcolors.ENDC)
+        choice2 = read_menu_choice('Select a frame to fuzz: ', 8)
+        if choice2 is None:
             return 2
-        if not 1 <= choice2 <= 8:
-            print(bcolors.FAIL + '\nNo such choice :(' + bcolors.ENDC)
-            return 2
+
+        direction = 1
+        direction_banners = {
+            1: ascii_art.beacon,
+            3: ascii_art.probe_resp,
+            5: ascii_art.asso_resp,
+            7: ascii_art.reasso_resp,
+        }
+        if mode == 'random' and choice2 in direction_banners:
+            subprocess.call(['clear'], shell=True)
+            print(direction_banners[choice2])
+            print(ascii_art.wifi)
+            print("1) Target the STA and impersonate the AP")
+            print("2) Target the AP and impersonate the STA\n\n")
+            direction = read_menu_choice('Select a frame to fuzz: ', 2)
+            if direction is None:
+                return 2
 
         # Validate the frame choice before starting background monitors.
         Aliveness = AllvCheck(targeted_STA, 'fuzzing')
@@ -88,24 +110,6 @@ def main():
         Deauth_monitor = DeauthMon(targeted_AP, targeted_STA, att_interface)
         Deauth_monitor.start()
         if choice2 == 1:
-            if mode == 'random':
-                subprocess.call(['clear'], shell=True)
-                print(ascii_art.beacon)
-                print(ascii_art.wifi)
-                print("1) Target the STA and impersonate the AP")
-                print("2) Target the AP and impersonate the STA\n\n")
-                try:
-                    direction = int(input('Select a frame to fuzz: '))
-                except:
-                    print('\n' + bcolors.FAIL + 'Only integer inputs accepted' + bcolors.ENDC)
-                    os._exit(0)
-                if direction in {1, 2}:
-                    pass
-                else:
-                    print(bcolors.FAIL + '\nNo such mode :(' + bcolors.ENDC)
-                    os._exit(0)
-            else:
-                direction = 1
             fuzz_beacons = Beacon(mode, "beacon", targeted_STA, targeted_AP, att_interface, real_ap_ssid, direction)
             subprocess.call(['clear'], shell=True)
             print(ascii_art.beacon)
@@ -122,24 +126,6 @@ def main():
             sleep(5)
             fuzz_probe_reqs.fuzz_probe_req()
         elif choice2 == 3:
-            if mode == 'random':
-                subprocess.call(['clear'], shell=True)
-                print(ascii_art.probe_resp)
-                print(ascii_art.wifi)
-                print("1) Target the STA and impersonate the AP")
-                print("2) Target the AP and impersonate the STA\n\n")
-                try:
-                    direction = int(input('Select a frame to fuzz: '))
-                except:
-                    print('\n' + bcolors.FAIL + 'Only integer inputs accepted' + bcolors.ENDC)
-                    os._exit(0)
-                if direction in {1, 2}:
-                    pass
-                else:
-                    print(bcolors.FAIL + '\nNo such mode :(' + bcolors.ENDC)
-                    os._exit(0)
-            else:
-                direction = 1
             fuzz_probe_resp = Proberesp(mode, "probe response", targeted_STA, targeted_AP, att_interface, real_ap_ssid, direction)
             subprocess.call(['clear'], shell=True)
             print(ascii_art.probe_resp)
@@ -156,24 +142,6 @@ def main():
             sleep(5)
             fuzz_asso_reqs.fuzz_asso_req()
         elif choice2 == 5:
-            if mode == 'random':
-                subprocess.call(['clear'], shell=True)
-                print(ascii_art.asso_resp)
-                print(ascii_art.wifi)
-                print("1) Target the STA and impersonate the AP")
-                print("2) Target the AP and impersonate the STA\n\n")
-                try:
-                    direction = int(input('Select a frame to fuzz: '))
-                except:
-                    print('\n' + bcolors.FAIL + 'Only integer inputs accepted' + bcolors.ENDC)
-                    os._exit(0)
-                if direction in {1, 2}:
-                    pass
-                else:
-                    print(bcolors.FAIL + '\nNo such mode :(' + bcolors.ENDC)
-                    os._exit(0)
-            else:
-                direction = 1
             fuzz_asso_resp = AssoResp(mode, "association response", targeted_STA, targeted_AP, att_interface, direction)
             subprocess.call(['clear'], shell=True)
             print(ascii_art.asso_resp)
@@ -190,24 +158,6 @@ def main():
             sleep(5)
             fuzz_reasso_reqs.fuzz_reasso_req()
         elif choice2 == 7:
-            if mode == 'random':
-                subprocess.call(['clear'], shell=True)
-                print(ascii_art.reasso_resp)
-                print(ascii_art.wifi)
-                print("1) Target the STA and impersonate the AP")
-                print("2) Target the AP and impersonate the STA\n\n")
-                try:
-                    direction = int(input('Select a frame to fuzz: '))
-                except:
-                    print('\n' + bcolors.FAIL + 'Only integer inputs accepted' + bcolors.ENDC)
-                    os._exit(0)
-                if direction in {1, 2}:
-                    pass
-                else:
-                    print(bcolors.FAIL + '\nNo such mode :(' + bcolors.ENDC)
-                    os._exit(0)
-            else:
-                direction = 1
             fuzz_asso_resp = ReassoResp(mode, "reassociation response", targeted_STA, targeted_AP, att_interface, direction)
             subprocess.call(['clear'], shell=True)
             print(ascii_art.reasso_resp)
@@ -232,31 +182,16 @@ def main():
         print('Type "standard" for the standard mode')
         print('Type "random" for the random mode\n\n')
         mode = input('Enter a choice: ').lower()
-        if mode == 'standard' or mode == 'random':
-            Aliveness = AllvCheck(targeted_STA, 'fuzzing')
-            Aliveness.start()
-            while not settings.retrieving_IP:
-                if settings.IP_not_alive:
-                    os._exit(0)
-            sleep(10)
-            subprocess.call(['clear'], shell=True)
-        else:
+        if mode not in ('standard', 'random'):
             print(bcolors.FAIL + '\nNo such mode :(' + bcolors.ENDC)
             os._exit(0)
         subprocess.call(['clear'], shell=True)
         print(ascii_art.control_frames)
         print("1) Target the STA and impersonate the AP")
         print("2) Target the AP and impersonate the STA\n\n")
-        try:
-            direction = int(input('Select a frame to fuzz: '))
-        except:
-            print('\n' + bcolors.FAIL + 'Only integer inputs accepted' + bcolors.ENDC)
-            os._exit(0)
-        if direction in {1, 2}:
-            pass
-        else:
-            print(bcolors.FAIL + '\nNo such mode :(' + bcolors.ENDC)
-            os._exit(0)
+        direction = read_menu_choice('Select a frame to fuzz: ', 2)
+        if direction is None:
+            return 2
         subprocess.call(['clear'], shell=True)
         print(ascii_art.control_frames)
         print('Which frames would you like to fuzz?')
@@ -272,11 +207,9 @@ def main():
         print('10) ACK')
         print('11) CF-End (Contention Free-End)')
         print('12) CF-End & CF-ACK\n\n')
-        try:
-            choice2 = int(input('Select a frame to fuzz: '))
-        except:
-            print('\n' + bcolors.FAIL + 'Only integer inputs accepted' + bcolors.ENDC)
-            os._exit(0)
+        choice2 = read_menu_choice('Select a frame to fuzz: ', 12)
+        if choice2 is None:
+            return 2
         if choice2 == 3:
             subprocess.call(['clear'], shell=True)
             print(ascii_art.control_frames)
@@ -290,20 +223,24 @@ def main():
             print('7) Sector sweep (SSW)')
             print('8) Sector sweep feedback (SSW-Feedback)')
             print('9) Sector sweep Ack (SSW-Ack)\n\n')
-            try:
-                choice3 = int(input('Select a frame to fuzz: '))
-            except:
-                print('\n' + bcolors.FAIL + 'Only integer inputs accepted' + bcolors.ENDC)
-                os._exit(0)
-            if direction == 1:
-                fuzz_ctrl = ControlFrames(targeted_STA, targeted_AP, att_interface, mode, choice2, choice3 + 1)
-            else:
-                fuzz_ctrl = ControlFrames(targeted_AP, targeted_STA, att_interface, mode, choice2, choice3 + 1)
+            choice3 = read_menu_choice('Select a frame to fuzz: ', 9)
+            if choice3 is None:
+                return 2
+            frame_extension = choice3 + 1
         else:
-            if direction == 1:
-                fuzz_ctrl = ControlFrames(targeted_STA, targeted_AP, att_interface, mode, choice2, 0)
-            else:
-                fuzz_ctrl = ControlFrames(targeted_AP, targeted_STA, att_interface, mode, choice2, 0)
+            frame_extension = 0
+
+        Aliveness = AllvCheck(targeted_STA, 'fuzzing')
+        Aliveness.start()
+        while not settings.retrieving_IP:
+            if settings.IP_not_alive:
+                os._exit(0)
+        sleep(10)
+        subprocess.call(['clear'], shell=True)
+        if direction == 1:
+            fuzz_ctrl = ControlFrames(targeted_STA, targeted_AP, att_interface, mode, choice2, frame_extension)
+        else:
+            fuzz_ctrl = ControlFrames(targeted_AP, targeted_STA, att_interface, mode, choice2, frame_extension)
         subprocess.call(['clear'], shell=True)
         print(ascii_art.control_frames)
         print(ascii_art.wifi)
@@ -316,31 +253,16 @@ def main():
         print('Type "standard" for the standard mode')
         print('Type "random" for the random mode\n\n')
         mode = input('Enter a choice: ').lower()
-        if mode == 'standard' or mode == 'random':
-            Aliveness = AllvCheck(targeted_STA, 'fuzzing')
-            Aliveness.start()
-            while not settings.retrieving_IP:
-                if settings.IP_not_alive:
-                    os._exit(0)
-            sleep(10)
-            subprocess.call(['clear'], shell=True)
-        else:
+        if mode not in ('standard', 'random'):
             print(bcolors.FAIL + '\nNo such mode :(' + bcolors.ENDC)
             os._exit(0)
         subprocess.call(['clear'], shell=True)
         print(ascii_art.data_frames)
         print("1) Target the STA and impersonate the AP")
         print("2) Target the AP and impersonate the STA\n\n")
-        try:
-            direction = int(input('Select a frame to fuzz: '))
-        except:
-            print('\n' + bcolors.FAIL + 'Only integer inputs accepted' + bcolors.ENDC)
-            os._exit(0)
-        if direction in {1, 2}:
-            pass
-        else:
-            print(bcolors.FAIL + '\nNo such mode :(' + bcolors.ENDC)
-            os._exit(0)
+        direction = read_menu_choice('Select a frame to fuzz: ', 2)
+        if direction is None:
+            return 2
         subprocess.call(['clear'], shell=True)
         print(ascii_art.data_frames)
         print('Which frames would you like to fuzz?')
@@ -360,11 +282,17 @@ def main():
         print('14) Reserved Data Frame')
         print('15) QoS Data + CF-Poll (no data)')
         print('16) QoS CF-ACK + CF-Poll (no data)\n\n')
-        try:
-            choice2 = int(input('Select a frame to fuzz: '))
-        except:
-            print('\n' + bcolors.FAIL + 'Only integer inputs accepted' + bcolors.ENDC)
-            os._exit(0)
+        choice2 = read_menu_choice('Select a frame to fuzz: ', 16)
+        if choice2 is None:
+            return 2
+
+        Aliveness = AllvCheck(targeted_STA, 'fuzzing')
+        Aliveness.start()
+        while not settings.retrieving_IP:
+            if settings.IP_not_alive:
+                os._exit(0)
+        sleep(10)
+        subprocess.call(['clear'], shell=True)
         if direction == 1:
             fuzz_data = DataFrames(targeted_STA, targeted_AP, att_interface, mode, choice2, True)
         else:
@@ -378,9 +306,6 @@ def main():
     elif choice == 5:
         subprocess.call(['clear'], shell=True)
         subprocess.call(['sudo python3 mage.py'], shell=True)
-    else:
-        print(bcolors.FAIL + '\nNo such choice :(' + bcolors.ENDC)
-        return 2
 
 
 if __name__ == "__main__":

@@ -98,24 +98,45 @@ class MenuTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def test_invalid_menu_inputs_return_status_two(self):
-        cases = (
-            (["bad"], "Only integer inputs accepted"),
-            (["0"], "No such choice"),
-            (["1", "standard", "bad"], "Only integer inputs accepted"),
-            (["1", "standard", "9"], "No such choice"),
-        )
-        for inputs, diagnostic in cases:
-            with self.subTest(inputs=inputs), patch("builtins.input", side_effect=inputs):
-                with contextlib.redirect_stdout(io.StringIO()) as output:
-                    self.assertEqual(fuzz.main(), 2)
-                self.assertIn(diagnostic, output.getvalue())
+    numeric_prompts = (
+        ((), 5),
+        (("1", "standard"), 8),
+        (("1", "random", "1"), 2),
+        (("1", "random", "3"), 2),
+        (("1", "random", "5"), 2),
+        (("1", "random", "7"), 2),
+        (("3", "standard"), 2),
+        (("3", "standard", "1"), 12),
+        (("3", "standard", "1", "3"), 9),
+        (("4", "standard"), 2),
+        (("4", "standard", "1"), 16),
+    )
 
-    def test_keyboard_interrupt_propagates_from_both_menus(self):
-        for inputs in ([KeyboardInterrupt], ["1", "standard", KeyboardInterrupt]):
-            with self.subTest(inputs=inputs), patch("builtins.input", side_effect=inputs):
-                with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(KeyboardInterrupt):
-                    fuzz.main()
+    def test_invalid_menu_inputs_return_status_two(self):
+        for prefix, last_choice in self.numeric_prompts:
+            cases = (
+                ("bad", "Only integer inputs accepted"),
+                ("0", "No such choice"),
+                (str(last_choice + 1), "No such choice"),
+            )
+            for response, diagnostic in cases:
+                inputs = (*prefix, response)
+                with self.subTest(inputs=inputs), patch("builtins.input", side_effect=inputs):
+                    with contextlib.redirect_stdout(io.StringIO()) as output:
+                        self.assertEqual(fuzz.main(), 2)
+                    self.assertIn(diagnostic, output.getvalue())
+
+    def test_keyboard_interrupt_propagates_from_numeric_prompts(self):
+        for prefix, _ in self.numeric_prompts:
+            with self.subTest(prefix=prefix):
+                with patch("builtins.input", side_effect=(*prefix, KeyboardInterrupt)):
+                    with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(KeyboardInterrupt):
+                        fuzz.main()
+
+    def test_parser_accepts_first_and_last_choices(self):
+        for response, expected in ((" 1 ", 1), ("16", 16)):
+            with self.subTest(response=response), patch("builtins.input", return_value=response):
+                self.assertEqual(fuzz.read_menu_choice("Pick: ", 16), expected)
 
 
 class LoggingTests(unittest.TestCase):
