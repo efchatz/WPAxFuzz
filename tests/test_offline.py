@@ -68,6 +68,39 @@ class ConfigurationTests(unittest.TestCase):
                     self.assertIn("Configuration error: src/config.json:", result.stderr)
                     self.assertNotIn("Traceback", result.stderr)
 
+    def test_help_runs_without_a_configuration_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [sys.executable, "-B", "-W", "error", str(ROOT / "fuzz.py"), "--help"],
+                cwd=directory, capture_output=True, text=True, timeout=10,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertIn("--check-config", result.stdout)
+
+    def test_check_config_exits_before_the_interactive_menu(self):
+        command = [sys.executable, "-B", "-W", "error", str(ROOT / "fuzz.py"), "--check-config"]
+        data = {
+            "AP_info": {"AP_MAC_ADDRESS": CONFIG.targeted_AP, "AP_SSID": CONFIG.real_ap_ssid},
+            "ATT_interface_info": {"ATTACKING_INTERFACE": CONFIG.att_interface},
+            "STA_info": {"TARGETED_STA_MAC_ADDRESS": CONFIG.targeted_STA},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "src" / "config.json"
+            path.parent.mkdir()
+            path.write_text(json.dumps(data), encoding="utf-8")
+            valid = subprocess.run(command, cwd=directory, capture_output=True, text=True, timeout=10)
+            path.write_text("{", encoding="utf-8")
+            invalid = subprocess.run(command, cwd=directory, capture_output=True, text=True, timeout=10)
+
+        self.assertEqual(valid.returncode, 0, valid.stderr)
+        self.assertEqual(valid.stderr, "")
+        self.assertEqual(valid.stdout, "Configuration is valid.\n")
+        self.assertEqual(invalid.returncode, 2, invalid.stderr)
+        self.assertEqual(invalid.stdout, "")
+        self.assertIn("Configuration error: src/config.json:1:2:", invalid.stderr)
+        self.assertNotIn("Traceback", invalid.stderr)
+
 
 class MenuTests(unittest.TestCase):
     def setUp(self):
@@ -125,7 +158,7 @@ class MenuTests(unittest.TestCase):
                 inputs = (*prefix, response)
                 with self.subTest(inputs=inputs), patch("builtins.input", side_effect=inputs):
                     with contextlib.redirect_stdout(io.StringIO()) as output:
-                        self.assertEqual(fuzz.main(), 2)
+                        self.assertEqual(fuzz.main([]), 2)
                     self.assertIn(diagnostic, output.getvalue())
 
     def test_keyboard_interrupt_propagates_from_all_prompts(self):
@@ -135,7 +168,7 @@ class MenuTests(unittest.TestCase):
             with self.subTest(prefix=prefix):
                 with patch("builtins.input", side_effect=(*prefix, KeyboardInterrupt)):
                     with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(KeyboardInterrupt):
-                        fuzz.main()
+                        fuzz.main([])
 
     def test_parser_accepts_first_and_last_choices(self):
         for response, expected in ((" 1 ", 1), ("16", 16)):
@@ -149,7 +182,7 @@ class MenuTests(unittest.TestCase):
                 with self.subTest(menu=menu, response=response):
                     with patch("builtins.input", side_effect=(menu, response)):
                         with contextlib.redirect_stdout(io.StringIO()) as output:
-                            self.assertEqual(fuzz.main(), 2)
+                            self.assertEqual(fuzz.main([]), 2)
                     self.assertIn("No such mode", output.getvalue())
 
     def test_modes_are_case_insensitive_and_ignore_surrounding_whitespace(self):
@@ -165,7 +198,7 @@ class MenuTests(unittest.TestCase):
             with self.subTest(prefix=prefix):
                 with patch("builtins.input", side_effect=(*prefix, EOFError)):
                     with contextlib.redirect_stdout(io.StringIO()) as output:
-                        self.assertEqual(fuzz.main(), 2)
+                        self.assertEqual(fuzz.main([]), 2)
                 self.assertIn("No input received", output.getvalue())
 
 

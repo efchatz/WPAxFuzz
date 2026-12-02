@@ -1,16 +1,30 @@
-def main():
+def main(argv=None):
+    import argparse
     import sys
 
-    from cli_input import read_direction, read_menu_choice, read_mode
     from fuzzer_init import ConfigError, load_config
 
+    parser = argparse.ArgumentParser(description="WPAxFuzz interactive CLI")
+    parser.add_argument(
+        "--check-config",
+        action="store_true",
+        help="validate src/config.json from the current directory and exit",
+    )
+    args = parser.parse_args(argv)
+
     try:
-        targeted_AP, att_interface, targeted_STA, real_ap_ssid = load_config()
+        config = load_config()
     except ConfigError as error:
         print(f"Configuration error: {error}", file=sys.stderr)
         return 2
 
-    # Load Wi-Fi dependencies only when starting the CLI.
+    # Exit before loading Wi-Fi dependencies for an offline config check.
+    if args.check_config:
+        print("Configuration is valid.")
+        return 0
+
+    targeted_AP, att_interface, targeted_STA, real_ap_ssid = config
+    from cli_input import read_direction, read_menu_choice, read_mode
     import subprocess
     from Mngmt_frames.Beacon import Beacon
     from Mngmt_frames.AssoReq import AssoReq
