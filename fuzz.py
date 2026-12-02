@@ -33,11 +33,13 @@ def main():
     print('3) Fuzz Control Frames')
     print('4) Fuzz Data Frames '+ bcolors.WARNING + '(BETA)' + bcolors.ENDC)
     print('5) DoS attack module\n\n')
+    menu_input = input('Enter a choice: ')
     try:
-        choice = int(input('Enter a choice: '))
-    except:
+        choice = int(menu_input)
+    except ValueError:
         print('\n' + bcolors.FAIL + 'Only integer inputs accepted' + bcolors.ENDC)
-        os._exit(0)
+        # Report invalid input to the calling shell.
+        return 2
     if choice == 1:
         subprocess.call(['clear'], shell=True)
         print(ascii_art.mngmt_frames)
@@ -366,7 +368,8 @@ def main():
         subprocess.call(['sudo python3 mage.py'], shell=True)
     else:
         print(bcolors.FAIL + '\nNo such choice :(' + bcolors.ENDC)
+        return 2
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
