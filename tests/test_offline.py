@@ -1,6 +1,7 @@
 """Run from the repository root with python -m unittest discover -s tests."""
 
 import contextlib
+from datetime import datetime
 import io
 import json
 import os
@@ -192,6 +193,32 @@ class LoggingTests(unittest.TestCase):
                         logs.logging_conn_loss("second\n", path)
                         self.assertRegex(path.read_text(), r"\A\d\d:\d\d:\d\d: first\n\d\d:\d\d:\d\d: second\n\Z")
                 self.assertEqual(len(timestamps), 1)
+            finally:
+                os.chdir(previous_directory)
+
+    def test_sessions_created_in_the_same_second_use_separate_files(self):
+        previous_directory = Path.cwd()
+        with tempfile.TemporaryDirectory() as directory:
+            try:
+                os.chdir(directory)
+                with patch("Logging.datetime") as clock:
+                    clock.now.return_value = datetime(2026, 12, 2, 10, 30)
+                    first = LogFiles()
+                    second = LogFiles()
+
+                for category in ("mngmt", "ctrl", "data"):
+                    for attribute in ("is_alive_path", "frames_till_disr"):
+                        with self.subTest(category=category, attribute=attribute):
+                            name = f"{attribute}_{category}"
+                            first_path = Path(getattr(first, name))
+                            second_path = Path(getattr(second, name))
+                            self.assertNotEqual(first_path, second_path)
+                            first.logging_conn_loss("first session\n", first_path)
+                            second.logging_conn_loss("second session\n", second_path)
+                            self.assertTrue(first_path.read_text().endswith(": first session\n"))
+                            self.assertTrue(second_path.read_text().endswith(": second session\n"))
+                            self.assertNotIn("second session", first_path.read_text())
+                            self.assertNotIn("first session", second_path.read_text())
             finally:
                 os.chdir(previous_directory)
 
