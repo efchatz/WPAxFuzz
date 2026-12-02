@@ -16,6 +16,7 @@ from unittest.mock import Mock, patch
 
 import fuzz
 from cli_input import read_menu_choice, read_mode
+from cli_menu import choose_frame, clear_screen
 from fuzzer_init import ConfigError, FuzzerConfig, load_config
 from Logging import LogFiles
 
@@ -200,6 +201,32 @@ class MenuTests(unittest.TestCase):
                     with contextlib.redirect_stdout(io.StringIO()) as output:
                         self.assertEqual(fuzz.main([]), 2)
                 self.assertIn("No input received", output.getvalue())
+
+
+class RenderingTests(unittest.TestCase):
+    def test_frame_menu_numbers_options_and_validates_the_displayed_range(self):
+        for response, expected in (("2", 2), ("3", None)):
+            with self.subTest(response=response), patch("builtins.input", return_value=response):
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(choose_frame(("First", "Second")), expected)
+                self.assertEqual(
+                    output.getvalue().splitlines()[:3],
+                    ["Which frames would you like to fuzz?", "1) First", "2) Second"],
+                )
+
+    def test_clear_screen_only_emits_control_codes_for_an_interactive_terminal(self):
+        cases = (
+            (False, "xterm", ""),
+            (True, "dumb", ""),
+            (True, "xterm", "\x1b[2J\x1b[H"),
+        )
+        for is_terminal, terminal, expected in cases:
+            with self.subTest(is_terminal=is_terminal, terminal=terminal):
+                with patch.dict(os.environ, {"TERM": terminal}):
+                    with contextlib.redirect_stdout(io.StringIO()) as output:
+                        with patch.object(output, "isatty", return_value=is_terminal):
+                            clear_screen()
+                    self.assertEqual(output.getvalue(), expected)
 
 
 class LoggingTests(unittest.TestCase):

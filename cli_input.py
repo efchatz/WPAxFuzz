@@ -38,9 +38,3 @@ def read_mode():
         print(f"{bcolors.FAIL}\nNo such mode :({bcolors.ENDC}")
         return None
     return mode
-
-
-def read_direction():
-    print("1) Target the STA and impersonate the AP")
-    print("2) Target the AP and impersonate the STA\n\n")
-    return read_menu_choice("Select a frame to fuzz: ", 2)

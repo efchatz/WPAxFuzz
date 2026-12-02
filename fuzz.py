@@ -24,7 +24,21 @@ def main(argv=None):
         return 0
 
     targeted_AP, att_interface, targeted_STA, real_ap_ssid = config
-    from cli_input import read_direction, read_menu_choice, read_mode
+    from cli_input import read_mode
+    from cli_menu import (
+        CONTROL_EXTENSION_OPTIONS,
+        CONTROL_OPTIONS,
+        DATA_OPTIONS,
+        MAIN_OPTIONS,
+        MANAGEMENT_OPTIONS,
+        choose_frame,
+        choose_menu,
+        clear_screen,
+        read_direction,
+        show_banner,
+        show_intro,
+        show_starting,
+    )
     import subprocess
     from Mngmt_frames.Beacon import Beacon
     from Mngmt_frames.AssoReq import AssoReq
@@ -36,7 +50,6 @@ def main(argv=None):
     from Mngmt_frames.ReassoResp import ReassoResp
     from Connection_monitors.DeauthMonitor import DeauthMon
     from Connection_monitors.AlivenessCheck import AllvCheck
-    from Msgs_colors import bcolors
     from Ctrl_frames.ControlFrames import ControlFrames
     from Data_frames.DataFrames import DataFrames
     from time import sleep
@@ -46,37 +59,17 @@ def main(argv=None):
     import ascii_art
 
 
-    print(ascii_art.logo)
-    print('- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - \n\n')
-    print('\t\tThis tool is capable of fuzzing either any management, control or data frame of the 802.11\n\t\tprotocol or the SAE exchange. For the management, control or data frames, you can choose\n\t\teither the "standard" mode where all of the frames transmitted have valid size values or\n\t\tthe "random" mode where the size value is random. The SAE fuzzing operation requires an AP\n\t\tthat supports WPA3. Management, control or data frame fuzzing can be executed against any AP\n\t\t(WPA2 or WPA3). Finally, a DoS attack vector is implemented, which exploits the findings of\n\t\tthe management, control or data frames fuzzing.\n')
-    print('- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - \n\n')
-
-    print('1) Fuzz Management Frames')
-    print('2) Fuzz SAE exchange')
-    print('3) Fuzz Control Frames')
-    print('4) Fuzz Data Frames '+ bcolors.WARNING + '(BETA)' + bcolors.ENDC)
-    print('5) DoS attack module\n\n')
-    choice = read_menu_choice('Enter a choice: ', 5)
+    show_intro()
+    choice = choose_menu(MAIN_OPTIONS, 'Enter a choice: ')
     if choice is None:
         return 2
     if choice == 1:
-        subprocess.call(['clear'], shell=True)
-        print(ascii_art.mngmt_frames)
+        show_banner(ascii_art.mngmt_frames)
         mode = read_mode()
         if mode is None:
             return 2
-        subprocess.call(['clear'], shell=True)
-        print(ascii_art.mngmt_frames)
-        print('Which frames would you like to fuzz?')
-        print('1) Beacon frames')
-        print('2) Probe request frames')
-        print('3) Probe response frames')
-        print('4) Association request frames')
-        print('5) Association response frames')
-        print('6) Reassociation request frames')
-        print('7) Reassociation response frames')
-        print('8) Authentication frames\n\n')
-        choice2 = read_menu_choice('Select a frame to fuzz: ', 8)
+        show_banner(ascii_art.mngmt_frames)
+        choice2 = choose_frame(MANAGEMENT_OPTIONS)
         if choice2 is None:
             return 2
 
@@ -88,9 +81,7 @@ def main(argv=None):
             7: ascii_art.reasso_resp,
         }
         if mode == 'random' and choice2 in direction_banners:
-            subprocess.call(['clear'], shell=True)
-            print(direction_banners[choice2])
-            print(ascii_art.wifi)
+            show_banner(direction_banners[choice2], include_wifi=True)
             direction = read_direction()
             if direction is None:
                 return 2
@@ -102,119 +93,68 @@ def main(argv=None):
             if settings.IP_not_alive:
                 os._exit(0)
         sleep(10)
-        subprocess.call(['clear'], shell=True)
+        clear_screen()
         Deauth_monitor = DeauthMon(targeted_AP, targeted_STA, att_interface)
         Deauth_monitor.start()
         if choice2 == 1:
             fuzz_beacons = Beacon(mode, "beacon", targeted_STA, targeted_AP, att_interface, real_ap_ssid, direction)
-            subprocess.call(['clear'], shell=True)
-            print(ascii_art.beacon)
-            print(ascii_art.wifi)
-            print("Fasten your seatbelts and grab a coffee. Fuzzing is about to begin!")
+            show_starting(ascii_art.beacon)
             sleep(5)
             fuzz_beacons.fuzz_beacon()
         elif choice2 == 2:
             fuzz_probe_reqs = ProbeReq(mode, "probe request", targeted_AP, targeted_STA, att_interface, real_ap_ssid)
-            subprocess.call(['clear'], shell=True)
-            print(ascii_art.probe_req)
-            print(ascii_art.wifi)
-            print("Fasten your seatbelts and grab a coffee. Fuzzing is about to begin!")
+            show_starting(ascii_art.probe_req)
             sleep(5)
             fuzz_probe_reqs.fuzz_probe_req()
         elif choice2 == 3:
             fuzz_probe_resp = Proberesp(mode, "probe response", targeted_STA, targeted_AP, att_interface, real_ap_ssid, direction)
-            subprocess.call(['clear'], shell=True)
-            print(ascii_art.probe_resp)
-            print(ascii_art.wifi)
-            print("Fasten your seatbelts and grab a coffee. Fuzzing is about to begin!")
+            show_starting(ascii_art.probe_resp)
             sleep(5)
             fuzz_probe_resp.fuzz_probe_resp()
         elif choice2 == 4:
             fuzz_asso_reqs = AssoReq(mode, "association request", targeted_AP, targeted_STA, att_interface, real_ap_ssid)
-            subprocess.call(['clear'], shell=True)
-            print(ascii_art.asso_req)
-            print(ascii_art.wifi)
-            print("Fasten your seatbelts and grab a coffee. Fuzzing is about to begin!")
+            show_starting(ascii_art.asso_req)
             sleep(5)
             fuzz_asso_reqs.fuzz_asso_req()
         elif choice2 == 5:
             fuzz_asso_resp = AssoResp(mode, "association response", targeted_STA, targeted_AP, att_interface, direction)
-            subprocess.call(['clear'], shell=True)
-            print(ascii_art.asso_resp)
-            print(ascii_art.wifi)
-            print("Fasten your seatbelts and grab a coffee. Fuzzing is about to begin!")
+            show_starting(ascii_art.asso_resp)
             sleep(5)
             fuzz_asso_resp.fuzz_asso_resp()
         elif choice2 == 6:
             fuzz_reasso_reqs = ReassoReq(mode, "reassociation request", targeted_AP, targeted_STA, att_interface, real_ap_ssid)
-            subprocess.call(['clear'], shell=True)
-            print(ascii_art.reasso_req)
-            print(ascii_art.wifi)
-            print("Fasten your seatbelts and grab a coffee. Fuzzing is about to begin!")
+            show_starting(ascii_art.reasso_req)
             sleep(5)
             fuzz_reasso_reqs.fuzz_reasso_req()
         elif choice2 == 7:
             fuzz_asso_resp = ReassoResp(mode, "reassociation response", targeted_STA, targeted_AP, att_interface, direction)
-            subprocess.call(['clear'], shell=True)
-            print(ascii_art.reasso_resp)
-            print(ascii_art.wifi)
-            print("Fasten your seatbelts and grab a coffee. Fuzzing is about to begin!")
+            show_starting(ascii_art.reasso_resp)
             sleep(5)
             fuzz_asso_resp.fuzz_reasso_resp()
         elif choice2 == 8:
             fuzz_auth = Authentication(mode, "authentication", targeted_AP, targeted_STA, att_interface)
-            subprocess.call(['clear'], shell=True)
-            print(ascii_art.auth)
-            print(ascii_art.wifi)
-            print("Fasten your seatbelts and grab a coffee. Fuzzing is about to begin!")
+            show_starting(ascii_art.auth)
             sleep(5)
             fuzz_auth.fuzz_auth()
     elif choice == 2:
-        subprocess.call(['clear'], shell=True)
+        clear_screen()
         subprocess.call(['sudo python3 dos-sae.py'], shell=True)
     elif choice == 3:
-        subprocess.call(['clear'], shell=True)
-        print(ascii_art.control_frames)
+        show_banner(ascii_art.control_frames)
         mode = read_mode()
         if mode is None:
             return 2
-        subprocess.call(['clear'], shell=True)
-        print(ascii_art.control_frames)
+        show_banner(ascii_art.control_frames)
         direction = read_direction()
         if direction is None:
             return 2
-        subprocess.call(['clear'], shell=True)
-        print(ascii_art.control_frames)
-        print('Which frames would you like to fuzz?')
-        print('1) Beamforming Report Poll')
-        print('2) VHT/HE NDP Announcement')
-        print('3) Control Frame Extension')
-        print('4) Control wrapper')
-        print('5) Block Ack Request (BAR)')
-        print('6) Block ACK')
-        print('7) PS-Poll (Power Save-Poll)')
-        print('8) RTS–Request to Send')
-        print('9) CTS-Clear to Send')
-        print('10) ACK')
-        print('11) CF-End (Contention Free-End)')
-        print('12) CF-End & CF-ACK\n\n')
-        choice2 = read_menu_choice('Select a frame to fuzz: ', 12)
+        show_banner(ascii_art.control_frames)
+        choice2 = choose_frame(CONTROL_OPTIONS)
         if choice2 is None:
             return 2
         if choice2 == 3:
-            subprocess.call(['clear'], shell=True)
-            print(ascii_art.control_frames)
-            print('Which frames would you like to fuzz?')
-            print('1) Poll')
-            print('2) Service period request')
-            print('3) Grant')
-            print('4) DMG CTS')
-            print('5) DMG DTS')
-            print('6) Grant Ack')
-            print('7) Sector sweep (SSW)')
-            print('8) Sector sweep feedback (SSW-Feedback)')
-            print('9) Sector sweep Ack (SSW-Ack)\n\n')
-            choice3 = read_menu_choice('Select a frame to fuzz: ', 9)
+            show_banner(ascii_art.control_frames)
+            choice3 = choose_frame(CONTROL_EXTENSION_OPTIONS)
             if choice3 is None:
                 return 2
             frame_extension = choice3 + 1
@@ -227,48 +167,25 @@ def main(argv=None):
             if settings.IP_not_alive:
                 os._exit(0)
         sleep(10)
-        subprocess.call(['clear'], shell=True)
+        clear_screen()
         if direction == 1:
             fuzz_ctrl = ControlFrames(targeted_STA, targeted_AP, att_interface, mode, choice2, frame_extension)
         else:
             fuzz_ctrl = ControlFrames(targeted_AP, targeted_STA, att_interface, mode, choice2, frame_extension)
-        subprocess.call(['clear'], shell=True)
-        print(ascii_art.control_frames)
-        print(ascii_art.wifi)
-        print("Fasten your seatbelts and grab a coffee. Fuzzing is about to begin!")
+        show_starting(ascii_art.control_frames)
         sleep(5)
         print(fuzz_ctrl.fuzz_ctrl_frames())
     elif choice == 4:
-        subprocess.call(['clear'], shell=True)
-        print(ascii_art.data_frames)
+        show_banner(ascii_art.data_frames)
         mode = read_mode()
         if mode is None:
             return 2
-        subprocess.call(['clear'], shell=True)
-        print(ascii_art.data_frames)
+        show_banner(ascii_art.data_frames)
         direction = read_direction()
         if direction is None:
             return 2
-        subprocess.call(['clear'], shell=True)
-        print(ascii_art.data_frames)
-        print('Which frames would you like to fuzz?')
-        print('1) Data')
-        print('2) Data + CF-ACK')
-        print('3) Data + CF-Poll')
-        print('4) Data + CF-Ack + CF-Poll')
-        print('5) Null Data')
-        print('6) CF-ACK (no data)')
-        print('7) CF-Poll (no data)')
-        print('8) CF-ACK + CF-Poll (no data)')
-        print('9) QoS Data')
-        print('10) QoS Data + CF-ACK')
-        print('11) QoS Data + CF-Poll')
-        print('12) QoS Data + CF-ACK + CF-Poll')
-        print('13) QoS Null Data')
-        print('14) Reserved Data Frame')
-        print('15) QoS Data + CF-Poll (no data)')
-        print('16) QoS CF-ACK + CF-Poll (no data)\n\n')
-        choice2 = read_menu_choice('Select a frame to fuzz: ', 16)
+        show_banner(ascii_art.data_frames)
+        choice2 = choose_frame(DATA_OPTIONS)
         if choice2 is None:
             return 2
 
@@ -278,19 +195,16 @@ def main(argv=None):
             if settings.IP_not_alive:
                 os._exit(0)
         sleep(10)
-        subprocess.call(['clear'], shell=True)
+        clear_screen()
         if direction == 1:
             fuzz_data = DataFrames(targeted_STA, targeted_AP, att_interface, mode, choice2, True)
         else:
             fuzz_data = DataFrames(targeted_AP, targeted_STA, att_interface, mode, choice2, False)
-        subprocess.call(['clear'], shell=True)
-        print(ascii_art.data_frames)
-        print(ascii_art.wifi)
-        print("Fasten your seatbelts and grab a coffee. Fuzzing is about to begin!")
+        show_starting(ascii_art.data_frames)
         sleep(5)
         print(fuzz_data.fuzz_data_frames())
     elif choice == 5:
-        subprocess.call(['clear'], shell=True)
+        clear_screen()
         subprocess.call(['sudo python3 mage.py'], shell=True)
 
 
