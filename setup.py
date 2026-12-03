@@ -89,6 +89,14 @@ def main(argv=None):
             break
         print("Enter a channel number from 1 to 196.")
 
+    if not args.manual and ap:
+        try:
+            print(f"Watching channel {channel} for associated stations for {args.seconds} seconds...")
+            _, channel_stations = scan(iface, args.seconds, channel)
+            stations.update(channel_stations)
+        except (OSError, RuntimeError) as error:
+            print(f"Station scan failed: {error}. Continue with available observations.")
+
     peers = arp_addresses()
     associated = sorted(mac for mac, bssid in stations.items() if bssid == ap_mac)
     other_peers = sorted(set(peers) - set(associated) - set(aps) - {ap_mac})
