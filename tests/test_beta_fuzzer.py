@@ -34,17 +34,24 @@ class BetaFuzzerTests(unittest.TestCase):
         }
         with patch.object(Path, "read_text", return_value=json.dumps(config)), patch.object(
             beta_fuzzer, "choose_menu", return_value=1,
-        ), patch.object(beta_fuzzer, "choose_generator", return_value=(lambda: b"A", "test/frame")), patch.object(
-            beta_fuzzer, "ask_positive_int", side_effect=[4, 1],
+        ), patch.object(beta_fuzzer, "choose_generators", return_value=[
+            ("test/first", lambda: b"A"), ("test/second", lambda: b"B"),
+        ]), patch.object(
+            beta_fuzzer, "ask_positive_int", side_effect=[4, 5],
         ), patch.object(beta_fuzzer, "HeartbeatServer") as server_type, patch.object(
             beta_fuzzer, "EventLog"
         ), patch.object(beta_fuzzer, "BetaRunner") as runner_type, patch.object(
             beta_fuzzer, "local_ipv4_for_target", return_value="192.0.2.92",
         ), patch("setup.main") as wizard:
-            runner_type.return_value.run.return_value = {"status": "no_failure", "frames_sent": 1}
+            runner_type.return_value.run.side_effect = [
+                {"status": "no_failure", "frames_sent": 3},
+                {"status": "no_failure", "frames_sent": 2},
+            ]
             status = beta_fuzzer.run_beta_menu("old-ap", "old-sta", "old-interface", "OldNet")
         self.assertEqual(status, 0)
         server_type.assert_called_once_with("192.0.2.5", 8765, "persisted-token")
+        self.assertEqual([call.kwargs["max_frames"] for call in runner_type.call_args_list], [3, 2])
+        self.assertEqual([call.kwargs["starting_send_id"] for call in runner_type.call_args_list], [0, 3])
         wizard.assert_not_called()
 
     def test_failed_heartbeat_baseline_sends_no_frames(self):
@@ -83,16 +90,31 @@ class BetaFuzzerTests(unittest.TestCase):
 
     def test_beta_generator_uses_existing_frame_families(self):
         for family in (1, 2, 3):
-            with self.subTest(family=family), patch.object(beta_fuzzer, "choose_menu", side_effect=[family, 1]), patch.object(
+            with self.subTest(family=family), patch.object(beta_fuzzer, "choose_menu", return_value=family) as menus, patch.object(
                 beta_fuzzer, "choose_frame", return_value=1
             ), patch.object(beta_fuzzer, "read_mode", return_value="standard"), patch.object(
                 beta_fuzzer, "read_direction", return_value=1
             ):
-                generator, label = beta_fuzzer.choose_generator(
+                groups = beta_fuzzer.choose_generators(
                     "aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02", "wlan0", "TestNet",
                 )
+                self.assertGreater(len(groups), 1)
+                for label, generator in groups:
+                    self.assertTrue(bytes(generator()))
+                    self.assertIn("/", label)
+                menus.assert_called_once()
+
+    def test_authentication_standard_includes_allowed_values(self):
+        with patch.object(beta_fuzzer, "choose_menu", return_value=1), patch.object(
+            beta_fuzzer, "choose_frame", return_value=8,
+        ), patch.object(beta_fuzzer, "read_mode", return_value="standard"):
+            groups = beta_fuzzer.choose_generators(
+                "aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02", "wlan0", "TestNet",
+            )
+        self.assertIn("allowed values", groups[-1][0])
+        for label, generator in groups:
+            with self.subTest(field_group=label):
                 self.assertTrue(bytes(generator()))
-                self.assertIn("/", label)
 
     def test_only_completed_sends_are_recorded(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -118,11 +140,40 @@ class BetaFuzzerTests(unittest.TestCase):
                 HeartbeatStub(), sender, lambda: b"A", "wlan0", events,
                 batch_size=2, max_frames=3,
             )
-            with patch.object(beta_fuzzer, "sleep"):
+            with patch.object(beta_fuzzer, "sleep"), patch.object(beta_fuzzer, "INTER_GROUP_WASHOUT_SECONDS", 0):
                 result = runner.run()
             events.close()
         self.assertEqual(result, {"status": "no_failure", "frames_sent": 3})
         self.assertEqual(sender.call_count, 3)
+
+    def test_delayed_loss_during_washout_keeps_previous_field_candidates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            events = beta_fuzzer.EventLog(Path(directory) / "events.jsonl")
+            heartbeat = Mock()
+            heartbeat.baseline.return_value = True
+            heartbeat.healthy.return_value = False
+            runner = beta_fuzzer.BetaRunner(
+                heartbeat, Mock(), lambda: b"A", "wlan0", events,
+                batch_size=1, max_frames=1, field_group="authentication/status",
+            )
+            clock = [0.0]
+
+            def advance(seconds):
+                clock[0] += seconds
+
+            def completed_trial(frames, phase):
+                runner.send_frame(frames[0], phase)
+                return False
+
+            with patch.object(beta_fuzzer, "monotonic", side_effect=lambda: clock[0]), patch.object(
+                beta_fuzzer, "sleep", side_effect=advance,
+            ), patch.object(runner, "trial", side_effect=completed_trial), patch.object(
+                runner, "replay", return_value={"status": "inconclusive"},
+            ) as replay:
+                result = runner.run()
+            events.close()
+        self.assertEqual(result["status"], "inconclusive")
+        self.assertEqual([item[1] for item in replay.call_args.args[0]], [1])
 
     def test_confirmation_requires_three_consecutive_misses(self):
         events = Mock()

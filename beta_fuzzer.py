@@ -25,6 +25,7 @@ CHECK_INTERVAL = 1.0
 MISSES_TO_CONFIRM = 3
 SETTLE_SECONDS = 4.0
 CANDIDATE_WINDOW_SECONDS = 15.0
+INTER_GROUP_WASHOUT_SECONDS = 15.0
 MAX_REPLAY_TRIALS = 20
 
 
@@ -165,7 +166,8 @@ def frame_hex(frame):
 
 
 class BetaRunner:
-    def __init__(self, heartbeat, sender, generator, interface, events, *, batch_size=4, max_frames=200):
+    def __init__(self, heartbeat, sender, generator, interface, events, *, batch_size=4, max_frames=200,
+                 field_group="selected field group", starting_send_id=0):
         self.heartbeat = heartbeat
         self.sender = sender
         self.generator = generator
@@ -173,8 +175,10 @@ class BetaRunner:
         self.events = events
         self.batch_size = batch_size
         self.max_frames = max_frames
+        self.field_group = field_group
         self.sent = deque()
-        self.send_id = 0
+        self.send_id = starting_send_id
+        self.starting_send_id = starting_send_id
         self.last_healthy = None
 
     def send_frame(self, frame, phase):
@@ -184,12 +188,13 @@ class BetaRunner:
         raw = frame_hex(frame)
         record = self.events.write(
             "sent", send_id=self.send_id, phase=phase,
-            sha256=sha256(bytes.fromhex(raw)).hexdigest(), frame_hex=raw,
+            field_group=self.field_group, sha256=sha256(bytes.fromhex(raw)).hexdigest(), frame_hex=raw,
         )
         self.sent.append((monotonic(), self.send_id, frame))
         return record
 
     def trial(self, frames, phase):
+        phase = f"{self.field_group}/{phase}" if self.field_group else phase
         if not self.heartbeat.healthy():
             self.events.write("trial_skipped_unhealthy", phase=phase)
             return None
@@ -204,6 +209,13 @@ class BetaRunner:
     def recover(self):
         print("Waiting for the target heartbeat to recover. Reconnect it or reopen the page if needed.")
         return wait_for_recovery(self.heartbeat, self.events)
+
+    def handle_confirmed_loss(self):
+        cutoff = self.last_healthy - CANDIDATE_WINDOW_SECONDS
+        candidates = [item for item in self.sent if item[0] >= cutoff]
+        self.events.write("loss_confirmed", candidate_ids=[item[1] for item in candidates], field_group=self.field_group)
+        print(f"Heartbeat loss confirmed. Paused after {self.send_id} frames; replaying {len(candidates)} candidates.", flush=True)
+        return self.replay(candidates)
 
     def replay(self, candidates):
         if not self.recover():
@@ -247,11 +259,11 @@ class BetaRunner:
 
     def run(self):
         if not self.heartbeat.baseline():
-            self.events.write("baseline_failed")
+            self.events.write("baseline_failed", field_group=self.field_group)
             return {"status": "baseline_failed"}
         self.last_healthy = monotonic()
-        self.events.write("baseline_ready")
-        print("Heartbeat verified. Starting discovery batches.", flush=True)
+        self.events.write("baseline_ready", field_group=self.field_group)
+        print(f"Heartbeat verified. Starting {self.field_group} batches.", flush=True)
         generated = 0
         completed_batches = 0
         total_batches = (self.max_frames + self.batch_size - 1) // self.batch_size
@@ -262,29 +274,33 @@ class BetaRunner:
                 generated += 1
             outcome = self.trial(batch, "discovery")
             if outcome is None:
-                self.events.write("stopped_unhealthy")
+                self.events.write("stopped_unhealthy", field_group=self.field_group)
                 return {"status": "stopped_unhealthy"}
             if outcome:
-                cutoff = self.last_healthy - CANDIDATE_WINDOW_SECONDS
-                candidates = [item for item in self.sent if item[0] >= cutoff]
-                self.events.write("loss_confirmed", candidate_ids=[item[1] for item in candidates])
-                print(f"Heartbeat loss confirmed. Paused after {self.send_id} frames; replaying {len(candidates)} candidates.", flush=True)
-                return self.replay(candidates)
+                return self.handle_confirmed_loss()
             self.last_healthy = monotonic()
-            self.events.write("batch_healthy", sent_count=self.send_id)
+            self.events.write("batch_healthy", sent_count=self.send_id, field_group=self.field_group)
             completed_batches += 1
-            print(f"Batch {completed_batches}/{total_batches}: {self.send_id}/{self.max_frames} frames sent; heartbeat healthy.", flush=True)
+            sent_here = self.send_id - self.starting_send_id
+            print(f"{self.field_group}: batch {completed_batches}/{total_batches}, {sent_here}/{self.max_frames} frames; heartbeat healthy.", flush=True)
             while self.sent and self.sent[0][0] < self.last_healthy - CANDIDATE_WINDOW_SECONDS:
                 self.sent.popleft()
-        return {"status": "no_failure", "frames_sent": self.send_id}
+        print(f"Observing {self.field_group} for {INTER_GROUP_WASHOUT_SECONDS:g} seconds before the next group.", flush=True)
+        deadline = monotonic() + INTER_GROUP_WASHOUT_SECONDS
+        while monotonic() < deadline:
+            sleep(max(0, min(CHECK_INTERVAL, deadline - monotonic())))
+            if not self.heartbeat.healthy() and confirmed_loss(self.heartbeat, self.events, f"{self.field_group}/washout"):
+                return self.handle_confirmed_loss()
+        self.events.write("washout_healthy", field_group=self.field_group)
+        return {"status": "no_failure", "frames_sent": self.send_id - self.starting_send_id}
 
 
-def ask_positive_int(prompt, default, maximum):
+def ask_positive_int(prompt, default, maximum, *, minimum=1):
     while True:
         raw = input(f"{prompt} [{default}]: ").strip() or str(default)
-        if raw.isdigit() and 1 <= int(raw) <= maximum:
+        if raw.isdigit() and minimum <= int(raw) <= maximum:
             return int(raw)
-        print(f"Enter a number from 1 to {maximum}.")
+        print(f"Enter a number from {minimum} to {maximum}.")
 
 
 def local_ipv4_for_target(target_ip):
@@ -294,7 +310,7 @@ def local_ipv4_for_target(target_ip):
     return route.get("prefsrc") or route["src"]
 
 
-def choose_generator(ap_mac, sta_mac, interface, ssid):
+def choose_generators(ap_mac, sta_mac, interface, ssid):
     family = choose_menu(("Management", "Control", "Data"), "Select frame family: ")
     if family is None:
         return None
@@ -329,12 +345,24 @@ def choose_generator(ap_mac, sta_mac, interface, ssid):
             instance = cls(mode, MANAGEMENT_OPTIONS[choice - 1], sta_mac, ap_mac, interface, direction)
         else:
             instance = cls(mode, MANAGEMENT_OPTIONS[choice - 1], ap_mac, sta_mac, interface)
-        stages = [(name, state["send_function"]) for name, state in instance.fuzzer_state.items()
-                  if not (choice == 8 and name == "allowed")]
-        stage = choose_menu(tuple(name for name, _ in stages), "Select field group: ")
-        if stage is None:
-            return None
-        return lambda: stages[stage - 1][1](mode), f"management/{MANAGEMENT_OPTIONS[choice - 1]}/{stages[stage - 1][0]}"
+        prefix = f"management/{MANAGEMENT_OPTIONS[choice - 1]}"
+        stages = [
+            (f"{prefix}/{name}", lambda fn=state["send_function"]: fn(mode))
+            for name, state in instance.fuzzer_state.items() if name != "allowed"
+        ]
+        if choice == 8 and mode == "standard":
+            from itertools import cycle, product
+            from scapy.all import Dot11Auth
+            allowed = cycle(product(instance.algo_vals, instance.sequence_vals, instance.status_vals))
+
+            def allowed_frame():
+                algorithm, sequence, status = next(allowed)
+                return instance.construct_MAC_header(11, instance.dest_addr, instance.source_addr, instance.dest_addr) / Dot11Auth(
+                    algo=algorithm, seqnum=sequence, status=status,
+                )
+
+            stages.append((f"{prefix}/allowed values", allowed_frame))
+        return stages
 
     direction = read_direction()
     if direction is None:
@@ -357,14 +385,16 @@ def choose_generator(ap_mac, sta_mac, interface, ssid):
         from Data_frames.DataFrames import DataFrames
         instance = DataFrames(dest, source, interface, mode, choice, direction == 1)
         options = DATA_OPTIONS
-    stages = list(instance.fuzzer_state.items())
-    stage = choose_menu(tuple(name for name, _ in stages), "Select field group: ")
-    if stage is None:
-        return None
-    name, state = stages[stage - 1]
-    if family == 2 and choice == 3 and name == "payload":
-        return lambda: state["send_function"](extension), f"control/{options[choice - 1]}/{name}"
-    return lambda: state["send_function"](), f"{'control' if family == 2 else 'data'}/{options[choice - 1]}/{name}"
+    prefix = f"{'control' if family == 2 else 'data'}/{options[choice - 1]}"
+    stages = []
+    for name, state in instance.fuzzer_state.items():
+        function = state["send_function"]
+        if family == 2 and choice == 3 and name == "payload":
+            generator = lambda fn=function: fn(extension)
+        else:
+            generator = lambda fn=function: fn()
+        stages.append((f"{prefix}/{name}", generator))
+    return stages
 
 
 def run_beta_menu(ap_mac, sta_mac, interface, ssid):
@@ -412,24 +442,43 @@ def run_beta_menu(ap_mac, sta_mac, interface, ssid):
         print(f"Invalid saved beta target: {error}. Run setup again.")
         return 2
     print(f"Beta target confirmed: AP {ssid} {ap_mac}; STA {sta_mac} at {target_ip}.")
-    selected = choose_generator(ap_mac, sta_mac, interface, ssid)
-    if selected is None:
+    groups = choose_generators(ap_mac, sta_mac, interface, ssid)
+    if not groups:
         return 2
-    generator, frame_name = selected
+    print("Beta will test these field groups in order:")
+    for index, (name, _) in enumerate(groups, 1):
+        print(f"  {index}. {name}")
     batch_size = ask_positive_int("Frames per discovery batch", 4, 32)
-    max_frames = ask_positive_int("Maximum discovery frames", 200, 2000)
+    max_frames = ask_positive_int("Maximum discovery frames across all groups", 200, 2000, minimum=len(groups))
+    per_group, remainder = divmod(max_frames, len(groups))
+    budgets = [per_group + (index < remainder) for index in range(len(groups))]
     heartbeat = HeartbeatServer(target_ip, port, token)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     events = EventLog(Path("Logs") / f"beta-{stamp}-{secrets.token_hex(3)}.jsonl")
     events.write("session", ap_mac=ap_mac, sta_mac=sta_mac, target_ip=target_ip,
-                 interface=interface, frame_name=frame_name, batch_size=batch_size)
+                 interface=interface, field_groups=[name for name, _ in groups],
+                 group_budgets=budgets, batch_size=batch_size)
     try:
         heartbeat.start()
         print(f"Using the wizard's heartbeat page at http://{local_ipv4_for_target(target_ip)}:{port}/.")
         print("Waiting up to 30 seconds for three heartbeats before sending any frames...", flush=True)
-        print(f"A full {max_frames}-frame run has {(max_frames + batch_size - 1) // batch_size} observation pauses of {SETTLE_SECONDS:g} seconds each.", flush=True)
-        result = BetaRunner(heartbeat, sendp, generator, interface, events,
-                            batch_size=batch_size, max_frames=max_frames).run()
+        pauses = sum((budget + batch_size - 1) // batch_size for budget in budgets)
+        print(f"A full {max_frames}-frame run has {pauses} observation pauses of {SETTLE_SECONDS:g} seconds each, plus {INTER_GROUP_WASHOUT_SECONDS:g} seconds per field group.", flush=True)
+        total_sent = 0
+        result = {"status": "no_failure", "frames_sent": 0}
+        for index, ((name, generator), budget) in enumerate(zip(groups, budgets), 1):
+            print(f"Field group {index}/{len(groups)}: {name} ({budget} frames).", flush=True)
+            events.write("field_group_start", field_group=name, budget=budget)
+            result = BetaRunner(heartbeat, sendp, generator, interface, events,
+                                batch_size=batch_size, max_frames=budget,
+                                field_group=name, starting_send_id=total_sent).run()
+            total_sent += result.get("frames_sent", budget if result["status"] == "no_failure" else 0)
+            events.write("field_group_result", field_group=name, **result)
+            if result["status"] != "no_failure":
+                result = {"field_group": name, **result}
+                break
+        else:
+            result = {"status": "no_failure", "frames_sent": total_sent, "field_groups_completed": len(groups)}
         events.write("session_result", **result)
         print(f"Beta result: {result['status']}. Event log: {events.path}")
         return 0 if result["status"] != "baseline_failed" else 2
