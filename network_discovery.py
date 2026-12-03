@@ -75,6 +75,59 @@ def scan(interface, seconds, channels=None):
         return parse_airodump_csv(csv_path)
 
 
+def parse_tshark_stations(path, channel=None):
+    """Use 802.11 transmitter/receiver addresses, not Ethernet payload addresses."""
+    stations = {}
+    with Path(path).open(encoding="utf-8", errors="replace") as source:
+        for line in source:
+            fields = line.rstrip("\r\n").split("\t")
+            if len(fields) != 4:
+                continue
+            bssid, observed_channel, transmitter, receiver = (field.lower() for field in fields)
+            if not MAC.fullmatch(bssid):
+                continue
+            if channel is not None and observed_channel and observed_channel != str(channel):
+                continue
+            if transmitter == bssid and MAC.fullmatch(receiver):
+                station = receiver
+            elif receiver == bssid and MAC.fullmatch(transmitter):
+                station = transmitter
+            else:
+                continue
+            # The low bit of the first octet marks group/broadcast addresses.
+            if station == bssid or int(station[:2], 16) & 1:
+                continue
+            stations[station] = bssid
+    return stations
+
+
+def scan_stations_tshark(interface, seconds, channel):
+    """Capture station-to-AP and AP-to-station frames on one channel."""
+    selected = subprocess.run(
+        ["iw", "dev", interface, "set", "channel", str(channel)],
+        capture_output=True, text=True, check=False,
+    )
+    if selected.returncode:
+        raise RuntimeError(f"cannot set {interface} to channel {channel}: {selected.stderr.strip()}")
+    with TemporaryDirectory(prefix="wpaxfuzz-tshark-") as directory:
+        output = Path(directory) / "frames.tsv"
+        command = [
+            "tshark", "-i", interface, "-a", f"duration:{seconds}", "-n", "-T", "fields",
+            "-e", "wlan.bssid", "-e", "wlan_radio.channel", "-e", "wlan.ta", "-e", "wlan.ra",
+        ]
+        try:
+            with output.open("w", encoding="utf-8") as frames:
+                result = subprocess.run(
+                    command, stdin=subprocess.DEVNULL, stdout=frames, stderr=subprocess.PIPE,
+                    text=True, timeout=seconds + 15, check=False,
+                )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise RuntimeError(f"cannot capture with tshark: {error}") from error
+        if result.returncode:
+            raise RuntimeError(f"tshark exited with status {result.returncode}: {result.stderr.strip()[-500:]}")
+        return parse_tshark_stations(output, channel)
+
+
 def arp_addresses():
     """Return learned MAC-to-IPv4 mappings; ARP is not an active scan."""
     try:

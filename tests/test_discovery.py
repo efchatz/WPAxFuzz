@@ -41,6 +41,22 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(aps, {"aa:bb:cc:dd:ee:01": ("TestNet", 6)})
         self.assertEqual(stations, {"aa:bb:cc:dd:ee:02": "aa:bb:cc:dd:ee:01"})
 
+    def test_tshark_reads_radio_addresses_and_ignores_payload_sender(self):
+        rows = (
+            "98:2c:c6:df:bd:d4\t36\t9a:a4:b6:d0:36:ef\t98:2c:c6:df:bd:d4\n"
+            "98:2c:c6:df:bd:d4\t36\t98:2c:c6:df:bd:d4\tda:28:5e:6e:c0:fe\n"
+            "98:2c:c6:df:bd:d4\t36\t98:2c:c6:df:bd:d4\tff:ff:ff:ff:ff:ff\n"
+            "98:2c:c6:df:bd:d4\t10\t98:2c:c6:df:bd:d4\tec:31:11:40:2f:8e\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "frames.tsv"
+            path.write_text(rows, encoding="utf-8")
+            stations = network_discovery.parse_tshark_stations(path, 36)
+        self.assertEqual(stations, {
+            "9a:a4:b6:d0:36:ef": "98:2c:c6:df:bd:d4",
+            "da:28:5e:6e:c0:fe": "98:2c:c6:df:bd:d4",
+        })
+
     def test_arp_reports_only_valid_ipv4_entries(self):
         output = "? (192.0.2.5) at AA:BB:CC:DD:EE:02 [ether] on eth0\n? (bad) at AA:BB:CC:DD:EE:03 [ether] on eth0\n"
         with patch("network_discovery.subprocess.run") as command:
@@ -69,7 +85,7 @@ class DiscoveryTests(unittest.TestCase):
             answers = iter(["1", "6", "1", "", "N"])
             with patch.object(setup, "CONFIG_PATH", path), patch("builtins.input", side_effect=lambda _: next(answers)), patch.object(
                 setup, "scan", return_value=({"aa:bb:cc:dd:ee:01": ("TestNet", 6)}, {"aa:bb:cc:dd:ee:02": "aa:bb:cc:dd:ee:01"})
-            ), patch.object(setup, "arp_addresses", return_value={}), patch.object(
+            ), patch.object(setup, "scan_stations_tshark", return_value={}), patch.object(setup, "arp_addresses", return_value={}), patch.object(
                 setup, "active_arp_addresses", return_value={"aa:bb:cc:dd:ee:02": "192.0.2.5"}
             ), patch.object(setup.subprocess, "run") as command:
                 command.return_value.returncode = 0
@@ -85,23 +101,20 @@ class DiscoveryTests(unittest.TestCase):
             "aa:bb:cc:dd:ee:03": ("TestNet", 36),
         }
         station = "aa:bb:cc:dd:ee:02"
-        observations = [
-            (aps, {}),
-            ({}, {}),
-            ({}, {station: "aa:bb:cc:dd:ee:03"}),
-        ]
+        observations = [{}, {station: "aa:bb:cc:dd:ee:03"}]
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
             answers = iter(["1", "", "1", "", "N"])
             with patch.object(setup, "CONFIG_PATH", path), patch("builtins.input", side_effect=lambda _: next(answers)), patch.object(
-                setup, "scan", side_effect=observations
-            ) as scans, patch.object(setup, "arp_addresses", return_value={}), patch.object(
+                setup, "scan", return_value=(aps, {})
+            ) as scans, patch.object(setup, "scan_stations_tshark", side_effect=observations) as captures, patch.object(setup, "arp_addresses", return_value={}), patch.object(
                 setup, "active_arp_addresses", return_value={station: "192.0.2.5"}
             ), patch.object(setup.subprocess, "run") as command:
                 command.return_value.returncode = 0
                 self.assertEqual(setup.main(["--seconds", "1", "--interface", "wlan0"]), 0)
             config = json.loads(path.read_text(encoding="utf-8"))
-            self.assertEqual([call.args[2] for call in scans.call_args_list], [None, "6", "36"])
+            self.assertEqual(scans.call_count, 1)
+            self.assertEqual([call.args[2] for call in captures.call_args_list], [6, 36])
             self.assertEqual(config["AP_info"]["AP_MAC_ADDRESS"], "aa:bb:cc:dd:ee:03")
             self.assertEqual(config["AP_info"]["AP_CHANNEL"], "36")
 
@@ -120,7 +133,7 @@ class DiscoveryTests(unittest.TestCase):
             answers = iter(["1", "6"])
             with patch.object(setup, "CONFIG_PATH", path), patch("builtins.input", side_effect=lambda _: next(answers)), patch.object(
                 setup, "scan", return_value=({"aa:bb:cc:dd:ee:01": ("TestNet", 6)}, {})
-            ), patch.object(setup, "arp_addresses", return_value={}):
+            ), patch.object(setup, "scan_stations_tshark", return_value={}), patch.object(setup, "arp_addresses", return_value={}):
                 self.assertEqual(setup.main(["--seconds", "1", "--interface", "wlan0"]), 2)
             self.assertFalse(path.exists())
 

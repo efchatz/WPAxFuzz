@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from network_discovery import active_arp_addresses, arp_addresses, scan
+from network_discovery import active_arp_addresses, arp_addresses, scan, scan_stations_tshark
 
 
 CONFIG_PATH = Path("src/config.json")
@@ -121,7 +121,7 @@ def main(argv=None):
             print(f"This network has {len(radios)} observed AP radio(s). Watching each channel for {args.seconds} seconds...")
             for radio_channel in sorted(set(radios.values())):
                 print(f"Watching channel {radio_channel}...")
-                _, channel_stations = scan(iface, args.seconds, str(radio_channel))
+                channel_stations = scan_stations_tshark(iface, args.seconds, radio_channel)
                 stations.update(channel_stations)
         except (OSError, RuntimeError) as error:
             print(f"Station scan failed: {error}. No target configuration was saved.")
