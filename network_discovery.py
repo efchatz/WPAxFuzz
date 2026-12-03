@@ -42,6 +42,8 @@ def scan(interface, seconds, channels=None):
         command = ["airodump-ng", "--background", "1", "--output-format", "csv", "--write-interval", "1"]
         if channels:
             command += ["--channel", channels]
+        else:
+            command += ["--band", "abg"]
         command += ["--write", str(prefix), interface]
         error_path = Path(directory) / "airodump.err"
         with error_path.open("w", encoding="utf-8") as errors:

@@ -22,6 +22,7 @@ class DiscoveryTests(unittest.TestCase):
         command = launch.call_args.args[0]
         self.assertIn("--background", command)
         self.assertEqual(command[command.index("--background") + 1], "1")
+        self.assertEqual(command[command.index("--band") + 1], "abg")
         self.assertEqual(launch.call_args.kwargs["stdin"], network_discovery.subprocess.DEVNULL)
 
     def test_airodump_csv_keeps_station_association(self):
@@ -77,6 +78,32 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(config["AP_info"]["AP_MAC_ADDRESS"], "aa:bb:cc:dd:ee:01")
             self.assertEqual(config["STA_info"]["TARGETED_STA_MAC_ADDRESS"], "aa:bb:cc:dd:ee:02")
             self.assertEqual(config["STA_info"]["TARGETED_STA_IP_ADDRESS"], "192.0.2.5")
+
+    def test_setup_follows_station_to_other_radio_of_same_network(self):
+        aps = {
+            "aa:bb:cc:dd:ee:01": ("TestNet", 6),
+            "aa:bb:cc:dd:ee:03": ("TestNet", 36),
+        }
+        station = "aa:bb:cc:dd:ee:02"
+        observations = [
+            (aps, {}),
+            ({}, {}),
+            ({}, {station: "aa:bb:cc:dd:ee:03"}),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            answers = iter(["1", "", "1", "", "N"])
+            with patch.object(setup, "CONFIG_PATH", path), patch("builtins.input", side_effect=lambda _: next(answers)), patch.object(
+                setup, "scan", side_effect=observations
+            ) as scans, patch.object(setup, "arp_addresses", return_value={}), patch.object(
+                setup, "active_arp_addresses", return_value={station: "192.0.2.5"}
+            ), patch.object(setup.subprocess, "run") as command:
+                command.return_value.returncode = 0
+                self.assertEqual(setup.main(["--seconds", "1", "--interface", "wlan0"]), 0)
+            config = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual([call.args[2] for call in scans.call_args_list], [None, "6", "36"])
+            self.assertEqual(config["AP_info"]["AP_MAC_ADDRESS"], "aa:bb:cc:dd:ee:03")
+            self.assertEqual(config["AP_info"]["AP_CHANNEL"], "36")
 
     def test_failed_radio_scan_does_not_offer_or_save_old_targets(self):
         with tempfile.TemporaryDirectory() as directory:

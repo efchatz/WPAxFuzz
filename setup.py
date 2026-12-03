@@ -116,14 +116,18 @@ def main(argv=None):
 
     if not args.manual:
         try:
-            print(f"Watching channel {channel} for associated stations for {args.seconds} seconds...")
-            _, channel_stations = scan(iface, args.seconds, channel)
-            stations.update(channel_stations)
+            radios = {mac: ch for mac, (name, ch) in aps.items() if name == ssid and ch}
+            radios[ap_mac] = int(channel)
+            print(f"This network has {len(radios)} observed AP radio(s). Watching each channel for {args.seconds} seconds...")
+            for radio_channel in sorted(set(radios.values())):
+                print(f"Watching channel {radio_channel}...")
+                _, channel_stations = scan(iface, args.seconds, str(radio_channel))
+                stations.update(channel_stations)
         except (OSError, RuntimeError) as error:
             print(f"Station scan failed: {error}. No target configuration was saved.")
             return 2
 
-    associated = sorted(mac for mac, bssid in stations.items() if bssid == ap_mac)
+    associated = sorted(mac for mac, bssid in stations.items() if bssid in radios) if not args.manual else []
     if args.manual:
         sta_mac = ask_mac("Target station MAC")
     else:
@@ -136,8 +140,10 @@ def main(argv=None):
             peers.update(active_arp_addresses())
         except RuntimeError as error:
             print(f"Active ARP discovery unavailable: {error}")
-        print("\nStations associated with the selected AP:")
-        sta_mac = choose(associated, lambda mac: f"{mac}  {peers.get(mac, 'IP unknown')}")
+        print("\nStations observed on this Wi-Fi network:")
+        sta_mac = choose(associated, lambda mac: f"{mac}  {peers.get(mac, 'IP unknown')}  AP {stations[mac]}  channel {radios[stations[mac]]}")
+        ap_mac = stations[sta_mac]
+        channel = str(radios[ap_mac])
     if args.manual:
         peers = arp_addresses()
     ip_default = peers.get(sta_mac, "")
