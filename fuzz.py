@@ -10,18 +10,40 @@ def main(argv=None):
         action="store_true",
         help="validate src/config.json from the current directory and exit",
     )
+    parser.add_argument(
+        "--discover",
+        action="store_true",
+        help="scan and select an AP and station before opening the fuzzing menu",
+    )
     args = parser.parse_args(argv)
 
     try:
         config = load_config()
     except ConfigError as error:
-        print(f"Configuration error: {error}", file=sys.stderr)
-        return 2
+        if args.check_config or not sys.stdin.isatty():
+            print(f"Configuration error: {error}", file=sys.stderr)
+            return 2
+        config = None
 
     # Exit before loading Wi-Fi dependencies for an offline config check.
     if args.check_config:
         print("Configuration is valid.")
         return 0
+
+    if args.discover or config is None or any(not value for value in config):
+        if not sys.stdin.isatty():
+            print("Interactive discovery requires a terminal.", file=sys.stderr)
+            return 2
+        from setup import main as discover_main
+
+        status = discover_main([])
+        if status:
+            return status
+        try:
+            config = load_config()
+        except ConfigError as error:
+            print(f"Configuration error: {error}", file=sys.stderr)
+            return 2
 
     targeted_AP, att_interface, targeted_STA, real_ap_ssid = config
     from cli_input import read_mode

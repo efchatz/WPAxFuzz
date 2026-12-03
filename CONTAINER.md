@@ -3,7 +3,7 @@
 Use a Linux host with a Wi-Fi adapter that supports monitor mode. Docker Desktop on Windows or macOS does not pass a physical Wi-Fi interface into a Linux container for raw 802.11 frame injection.
 
 1. Connect the Wi-Fi adapter to the Linux host. The antenna itself attaches to an adapter; it is not a USB device. On the host, put the adapter in monitor mode, following `README.md`.
-2. Build the image and run the interactive setup. The passive scan changes channels and lists beaconing APs, their BSSIDs, SSIDs, and advertised channels, plus observed station MACs. Unsupported channels are skipped. Confirm that the station belongs to your target network before selecting it. You can enter values manually if the scan cannot see them. Use `--channels 1,6,11` or `--seconds 5` to narrow or lengthen the scan.
+2. Build the image and run interactive setup. `airodump-ng` listens across channels, then lists observed APs with BSSIDs, SSIDs and channels. Stations associated with the selected AP appear first; `arp -a` adds learned LAN IP addresses and other peers. ARP-only entries have an unconfirmed association. Confirm the target belongs to your test network. Use `--channels 1,6,11` or `--seconds 60` to tune the scan.
 
    ```sh
    docker compose build
@@ -26,6 +26,8 @@ Use a Linux host with a Wi-Fi adapter that supports monitor mode. Docker Desktop
    docker compose run --rm wpaxfuzz
    ```
 
-The Compose services use the host network namespace and grant `NET_ADMIN` and `NET_RAW` so Scapy and wireless utilities can access the host interface. Run them only on a host and network you control. Setup mounts the local configuration for writing; the fuzzer mounts it read-only. `Logs/` is mounted for persistent output. The image does not include either directory's contents.
+The main CLI also starts discovery automatically if its configuration is blank. Run `docker compose run --rm wpaxfuzz python3 fuzz.py --discover` to scan again later before fuzzing.
+
+The Compose services use the host network namespace and grant `NET_ADMIN` and `NET_RAW` so Scapy and wireless utilities can access the host interface. Run them only on a host and network you control. Both services mount the local configuration for writing so runtime discovery can update it. `Logs/` is mounted for persistent output. The image does not include either directory's contents.
 
 If the interface cannot be accessed with these capabilities, check the host's driver and container runtime permissions. Some setups require `--privileged`; use that only when the narrower capabilities have been ruled out.

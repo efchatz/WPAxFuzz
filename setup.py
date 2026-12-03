@@ -7,13 +7,16 @@ from pathlib import Path
 import re
 import subprocess
 
+from network_discovery import arp_addresses, scan
+
 
 CONFIG_PATH = Path("src/config.json")
 MAC = re.compile(r"^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$")
 
 
 def ask(prompt, default=""):
-    value = input(f"{prompt}{f' [{default}]' if default else ''}: ").strip()
+    hint = f" [{default}; press Enter to use]" if default else ""
+    value = input(f"{prompt}{hint}: ").strip()
     return value or default
 
 
@@ -39,59 +42,19 @@ def choose(items, label):
         print("Choose one of the displayed numbers.")
 
 
-def scan(interface, timeout, channels):
-    from scapy.all import Dot11, Dot11Beacon, Dot11Elt, sniff
-
-    aps = {}
-    stations = set()
-
-    def observe(packet):
-        if not packet.haslayer(Dot11):
-            return
-        dot11 = packet[Dot11]
-        if packet.haslayer(Dot11Beacon) and dot11.addr2:
-            ssid = ""
-            channel = None
-            elt = packet.getlayer(Dot11Elt)
-            while elt is not None and isinstance(elt, Dot11Elt):
-                if elt.ID == 0:
-                    ssid = bytes(elt.info).decode("utf-8", "replace")
-                elif elt.ID == 3 and elt.info:
-                    channel = int(elt.info[0])
-                elt = elt.payload.getlayer(Dot11Elt)
-            aps[dot11.addr2.lower()] = (ssid, channel)
-        if dot11.type == 2:
-            for address in (dot11.addr1, dot11.addr2):
-                if address and MAC.fullmatch(address):
-                    stations.add(address.lower())
-
-    for channel in channels:
-        result = subprocess.run(
-            ["iw", "dev", interface, "set", "channel", str(channel)],
-            capture_output=True, text=True, check=False,
-        )
-        if result.returncode:
-            print(f"Skipping channel {channel}: {result.stderr.strip()}")
-            continue
-        print(f"Listening on {interface}, channel {channel}, for {timeout} seconds...")
-        sniff(iface=interface, prn=observe, timeout=timeout, store=False)
-    return aps, stations
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Configure WPAxFuzz")
     parser.add_argument("--manual", action="store_true", help="skip radio discovery")
-    parser.add_argument("--seconds", type=int, default=2, help="seconds per channel")
+    parser.add_argument("--seconds", type=int, default=30, help="total scan duration")
     parser.add_argument(
-        "--channels", default="1,2,3,4,5,6,7,8,9,10,11,12,13,36,40,44,48,52,56,60,64,100,104,108,112,116,120,124,128,132,136,140,149,153,157,161,165",
-        help="comma-separated channels to scan",
+        "--channels", help="optional comma-separated channels to scan",
     )
     args = parser.parse_args(argv)
     if args.seconds < 1 or args.seconds > 300:
         parser.error("--seconds must be between 1 and 300")
     try:
-        channels = [int(value) for value in args.channels.split(",")]
-        if not channels or any(value < 1 or value > 196 for value in channels):
+        channels = [int(value) for value in args.channels.split(",")] if args.channels else None
+        if channels is not None and (not channels or any(value < 1 or value > 196 for value in channels)):
             raise ValueError
     except ValueError:
         parser.error("--channels must be a comma-separated list of channel numbers")
@@ -107,14 +70,16 @@ def main(argv=None):
     if not iface:
         print("An interface is required.")
         return 2
-    aps, stations = {}, set()
+    aps, stations = {}, {}
     if not args.manual:
         try:
-            aps, stations = scan(iface, args.seconds, channels)
+            print(f"Scanning nearby APs for {args.seconds} seconds...")
+            aps, stations = scan(iface, args.seconds, ",".join(map(str, channels)) if channels else None)
         except (OSError, RuntimeError) as error:
             print(f"Radio scan failed: {error}. Continue with manual entry.")
 
-    ap = choose(sorted(aps.items()), lambda item: f"{item[0]}  {item[1][0] or '<hidden>'}  channel {item[1][1] or '?'}")
+    print("\nAccess points observed:")
+    ap = choose(sorted(aps.items()), lambda item: f"{item[1][0] or '<hidden>'}  {item[0]}  channel {item[1][1] or '?'}")
     ap_mac = ap[0] if ap else ask_mac("AP MAC", config["AP_info"].get("AP_MAC_ADDRESS", ""))
     ssid = ap[1][0] if ap and ap[1][0] else ask("AP SSID", config["AP_info"].get("AP_SSID", ""))
     channel_default = ap[1][1] if ap else config["AP_info"].get("AP_CHANNEL", "")
@@ -124,9 +89,13 @@ def main(argv=None):
             break
         print("Enter a channel number from 1 to 196.")
 
-    candidates = sorted(stations - set(aps) - {ap_mac})
-    sta = choose(candidates, lambda item: item)
-    sta_mac = sta or ask_mac("Target station MAC", config["STA_info"].get("TARGETED_STA_MAC_ADDRESS", ""))
+    peers = arp_addresses()
+    associated = sorted(mac for mac, bssid in stations.items() if bssid == ap_mac)
+    other_peers = sorted(set(peers) - set(associated) - set(aps) - {ap_mac})
+    candidates = [(mac, True) for mac in associated] + [(mac, False) for mac in other_peers]
+    print("\nStations associated with the selected AP, then learned ARP peers:")
+    sta = choose(candidates, lambda item: f"{item[0]}  {peers.get(item[0], 'IP unknown')}  " + ("associated" if item[1] else "ARP only; association unconfirmed"))
+    sta_mac = sta[0] if sta else ask_mac("Target station MAC", config["STA_info"].get("TARGETED_STA_MAC_ADDRESS", ""))
 
     config["AP_info"].update(AP_MAC_ADDRESS=ap_mac, AP_SSID=ssid, AP_CHANNEL=channel)
     config["STA_info"]["TARGETED_STA_MAC_ADDRESS"] = sta_mac
@@ -153,7 +122,11 @@ def main(argv=None):
             config["AP_info"]["PASSWORD"] = password
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     CONFIG_PATH.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-    print(f"Saved {CONFIG_PATH}. Set {iface} to channel {channel} before fuzzing.")
+    result = subprocess.run(["iw", "dev", iface, "set", "channel", channel], capture_output=True, text=True, check=False)
+    if result.returncode:
+        print(f"Saved {CONFIG_PATH}. Set {iface} to channel {channel} before fuzzing: {result.stderr.strip()}")
+    else:
+        print(f"Saved {CONFIG_PATH}; {iface} is set to channel {channel}.")
     return 0
 
 

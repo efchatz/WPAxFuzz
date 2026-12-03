@@ -1,0 +1,62 @@
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import fuzz
+import network_discovery
+import setup
+from fuzzer_init import FuzzerConfig
+
+
+class DiscoveryTests(unittest.TestCase):
+    def test_airodump_csv_keeps_station_association(self):
+        rows = (
+            "BSSID, First time seen, Last time seen, channel, Speed, Privacy, Cipher, Authentication, Power, # beacons, # IV, LAN IP, ID-length, ESSID, Key\n"
+            "AA:BB:CC:DD:EE:01, t, t, 6, 54, WPA2, CCMP, PSK, -40, 4, 0, 0.0.0.0, 7, TestNet,\n"
+            "\n"
+            "Station MAC, First time seen, Last time seen, Power, # packets, BSSID, Probed ESSIDs\n"
+            "AA:BB:CC:DD:EE:02, t, t, -50, 3, AA:BB:CC:DD:EE:01,\n"
+            "AA:BB:CC:DD:EE:03, t, t, -50, 3, (not associated),\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "scan.csv"
+            path.write_text(rows, encoding="utf-8")
+            aps, stations = network_discovery.parse_airodump_csv(path)
+        self.assertEqual(aps, {"aa:bb:cc:dd:ee:01": ("TestNet", 6)})
+        self.assertEqual(stations, {"aa:bb:cc:dd:ee:02": "aa:bb:cc:dd:ee:01"})
+
+    def test_arp_reports_only_valid_ipv4_entries(self):
+        output = "? (192.0.2.5) at AA:BB:CC:DD:EE:02 [ether] on eth0\n? (bad) at AA:BB:CC:DD:EE:03 [ether] on eth0\n"
+        with patch("network_discovery.subprocess.run") as command:
+            command.return_value.stdout = output
+            self.assertEqual(network_discovery.arp_addresses(), {"aa:bb:cc:dd:ee:02": "192.0.2.5"})
+            command.assert_called_once_with(["arp", "-a"], capture_output=True, text=True, check=False)
+
+    def test_setup_selects_discovered_ap_and_associated_station(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            answers = iter(["wlan0", "1", "6", "1", "N"])
+            with patch.object(setup, "CONFIG_PATH", path), patch("builtins.input", side_effect=lambda _: next(answers)), patch.object(
+                setup, "scan", return_value=({"aa:bb:cc:dd:ee:01": ("TestNet", 6)}, {"aa:bb:cc:dd:ee:02": "aa:bb:cc:dd:ee:01"})
+            ), patch.object(setup, "arp_addresses", return_value={"aa:bb:cc:dd:ee:02": "192.0.2.5"}), patch.object(setup.subprocess, "run") as command:
+                command.return_value.returncode = 0
+                self.assertEqual(setup.main(["--seconds", "1"]), 0)
+            config = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(config["AP_info"]["AP_MAC_ADDRESS"], "aa:bb:cc:dd:ee:01")
+            self.assertEqual(config["STA_info"]["TARGETED_STA_MAC_ADDRESS"], "aa:bb:cc:dd:ee:02")
+
+    def test_fuzzer_discovery_can_run_before_menu(self):
+        config = FuzzerConfig("aa:bb:cc:dd:ee:01", "wlan0", "aa:bb:cc:dd:ee:02", "TestNet")
+        with patch("fuzzer_init.load_config", return_value=config), patch("setup.main", return_value=2) as discover, patch.object(
+            sys, "stdin"
+        ) as stdin:
+            stdin.isatty.return_value = True
+            self.assertEqual(fuzz.main(["--discover"]), 2)
+        discover.assert_called_once_with([])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -8,7 +8,7 @@ services:
     stdin_open: true
     tty: true
     volumes:
-      - ./src/config.json:/app/src/config.json:ro
+      - ./src/config.json:/app/src/config.json
       - ./Logs:/app/Logs
   setup:
     build: .
