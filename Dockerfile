@@ -3,7 +3,7 @@ FROM python:3.11-slim-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    aircrack-ng iputils-ping iw libpcap0.8 net-tools sudo wireless-tools \
+    aircrack-ng arp-scan iproute2 iputils-ping iw libpcap0.8 net-tools sudo wireless-tools \
     && rm -rf /var/lib/apt/lists/*
 
 RUN pip install --no-cache-dir scapy==2.6.1

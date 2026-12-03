@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from network_discovery import arp_addresses, scan
+from network_discovery import active_arp_addresses, arp_addresses, scan
 
 
 CONFIG_PATH = Path("src/config.json")
@@ -123,7 +123,6 @@ def main(argv=None):
             print(f"Station scan failed: {error}. No target configuration was saved.")
             return 2
 
-    peers = arp_addresses()
     associated = sorted(mac for mac, bssid in stations.items() if bssid == ap_mac)
     if args.manual:
         sta_mac = ask_mac("Target station MAC")
@@ -131,20 +130,35 @@ def main(argv=None):
         if not associated:
             print("No stations associated with this AP were observed. No target configuration was saved; try a longer scan.")
             return 2
+        print("Checking local IPv4 addresses with ARP...")
+        peers = arp_addresses()
+        try:
+            peers.update(active_arp_addresses())
+        except RuntimeError as error:
+            print(f"Active ARP discovery unavailable: {error}")
         print("\nStations associated with the selected AP:")
         sta_mac = choose(associated, lambda mac: f"{mac}  {peers.get(mac, 'IP unknown')}")
+    if args.manual:
+        peers = arp_addresses()
     ip_default = peers.get(sta_mac, "")
+    address_owner = {address: mac for mac, address in peers.items()}
     while True:
-        target_ip = ask("Target station IPv4 (optional; type - to clear)", ip_default)
-        if target_ip == "-":
-            target_ip = ""
+        target_ip = ask("Target station IPv4", ip_default)
         if not target_ip:
-            break
+            print("No IPv4 address was found for this station. Enter its IP from the device or router, or press Ctrl+C to cancel.")
+            continue
         try:
             target_ip = str(IPv4Address(target_ip))
-            break
         except ValueError:
-            print("Enter an IPv4 address such as 192.168.1.25, or press Enter to skip.")
+            print("Enter an IPv4 address such as 192.168.1.25.")
+            continue
+        owner = address_owner.get(target_ip)
+        if owner and owner != sta_mac:
+            print(f"ARP identifies {target_ip} as a different MAC ({owner}); choose the selected station's IP.")
+            continue
+        if not owner and ask("ARP cannot confirm this IP belongs to the selected STA. Use it anyway? (y/N)", "N").lower() != "y":
+            continue
+        break
 
     config = {
         "AP_info": {"AP_MAC_ADDRESS": ap_mac, "AP_SSID": ssid, "AP_CHANNEL": channel,

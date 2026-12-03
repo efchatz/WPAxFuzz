@@ -245,11 +245,21 @@ class ArpLookupTests(unittest.TestCase):
 
     def test_scan_checks_later_addresses_before_reporting_missing_target(self):
         monitor = AllvCheck("aa:bb:cc:dd:ee:ff", "fuzzing")
-        with patch.object(monitor, "pingg", return_value="found"), patch.object(monitor, "_lookup_arp_ipv4", side_effect=[None, None, None, "192.0.2.3"]), patch(
+        with patch("Connection_monitors.AlivenessCheck.active_arp_addresses", side_effect=RuntimeError("unavailable")), patch.object(monitor, "pingg", return_value="found"), patch.object(monitor, "_lookup_arp_ipv4", side_effect=[None, None, None, "192.0.2.3"]), patch(
             "Connection_monitors.AlivenessCheck._probe_ipv4", return_value=1
         ) as probe:
             self.assertEqual(monitor.find_IP_of_STA(IPv4Network("192.0.2.0/29")), "192.0.2.3")
         self.assertEqual(probe.call_count, 3)
+
+    def test_active_arp_finds_station_without_ping_sweep(self):
+        monitor = AllvCheck("aa:bb:cc:dd:ee:ff", "fuzzing")
+        monitor.lan_interface = "eth0"
+        with patch.object(monitor, "_lookup_arp_ipv4", return_value=None), patch.object(monitor, "pingg", return_value="found"), patch(
+            "Connection_monitors.AlivenessCheck.active_arp_addresses", return_value={"aa:bb:cc:dd:ee:ff": "192.0.2.3"}
+        ) as discovery, patch("Connection_monitors.AlivenessCheck._probe_ipv4") as sweep:
+            self.assertEqual(monitor.find_IP_of_STA(IPv4Network("192.0.2.0/29")), "192.0.2.3")
+        discovery.assert_called_once_with("eth0", IPv4Network("192.0.2.0/29"))
+        sweep.assert_not_called()
 
     def test_explicit_target_ip_skips_subnet_scan(self):
         monitor = AllvCheck("aa:bb:cc:dd:ee:ff", "fuzzing")

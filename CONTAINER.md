@@ -3,7 +3,7 @@
 Use a Linux host with a Wi-Fi adapter that supports monitor mode. Docker Desktop on Windows or macOS does not pass a physical Wi-Fi interface into a Linux container for raw 802.11 frame injection.
 
 1. Connect the Wi-Fi adapter to the Linux host. The antenna itself attaches to an adapter; it is not a USB device. On the host, put the adapter in monitor mode, following `README.md`.
-2. Build the image and run interactive setup. The wizard detects a monitor-mode interface, scans nearby APs with `airodump-ng`, lets you choose an AP and confirm its channel, then scans that channel and lets you choose an associated STA. `arp -a` only adds an IP address when one is known. A failed scan or an empty AP/STA list stops setup without saving old targets. Use `--channels 1,6,11` or `--seconds 60` to tune the scan.
+2. Build the image and run interactive setup. The wizard detects a monitor-mode interface, scans nearby APs with `airodump-ng`, lets you choose an AP and confirm its channel, then scans that channel and lets you choose an associated STA. It actively probes the routed local IPv4 subnet with `arp-scan` and saves the selected STA's IP when its MAC replies. If the STA does not reply, enter its IP from the device or router; the wizard checks for conflicting ARP mappings before saving. A failed radio scan or an empty AP/STA list stops setup without saving old targets. Use `--channels 1,6,11` or `--seconds 60` to tune the radio scan.
 
    ```sh
    docker compose build
@@ -12,7 +12,7 @@ Use a Linux host with a Wi-Fi adapter that supports monitor mode. Docker Desktop
    docker compose run --rm setup python3 setup.py --manual
    ```
 
-3. Setup sets the monitor adapter to the selected AP channel. Verify the interface and channel using `iw dev`. The wizard also accepts an optional target IPv4 address, which is useful when ARP cannot see the station.
+3. Setup sets the monitor adapter to the selected AP channel. Verify the interface and channel using `iw dev`. Active ARP only works on the local link; an isolated or routed STA may require a manually confirmed IPv4 address.
 4. Verify the configuration and run the offline tests:
 
    ```sh

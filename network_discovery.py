@@ -1,7 +1,8 @@
-"""Read passive airodump-ng observations and the local ARP table."""
+"""Read passive Wi-Fi observations and actively discover LAN IPv4 peers."""
 
 import csv
-from ipaddress import IPv4Address
+from ipaddress import IPv4Address, IPv4Network
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -82,6 +83,49 @@ def arp_addresses():
     for address, mac in ARP_ROW.findall(result.stdout):
         try:
             peers[mac.lower()] = str(IPv4Address(address))
+        except ValueError:
+            continue
+    return peers
+
+
+def routed_ipv4_network():
+    """Return the interface and subnet used for ordinary IPv4 LAN traffic."""
+    try:
+        route = json.loads(subprocess.check_output(
+            ["ip", "-j", "-4", "route", "get", "1.1.1.1"], text=True,
+        ))[0]
+        interface = route["dev"]
+        source = route.get("prefsrc") or route["src"]
+        addresses = json.loads(subprocess.check_output(
+            ["ip", "-j", "-4", "addr", "show", "dev", interface], text=True,
+        ))[0]["addr_info"]
+        address = next(item for item in addresses if item.get("local") == source)
+        return interface, IPv4Network(f"{source}/{address['prefixlen']}", strict=False)
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, IndexError, StopIteration, TypeError) as error:
+        raise RuntimeError("cannot determine the routed IPv4 subnet") from error
+
+
+def active_arp_addresses(interface=None, network=None):
+    """Probe a bounded local subnet and return MAC-to-IPv4 replies."""
+    if interface is None or network is None:
+        interface, network = routed_ipv4_network()
+    network = IPv4Network(network, strict=False)
+    if network.num_addresses > 256:
+        raise RuntimeError(f"{network} is too large to probe automatically")
+    command = ["arp-scan", "--interface", interface, "--quiet", "--retry=3", str(network)]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError(f"cannot run arp-scan: {error}") from error
+    if result.returncode:
+        raise RuntimeError(f"arp-scan exited with status {result.returncode}: {result.stderr.strip()[-300:]}")
+    peers = {}
+    for row in result.stdout.splitlines():
+        fields = row.split()
+        if len(fields) < 2 or not MAC.fullmatch(fields[1]):
+            continue
+        try:
+            peers[fields[1].lower()] = str(IPv4Address(fields[0]))
         except ValueError:
             continue
     return peers

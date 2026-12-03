@@ -7,6 +7,7 @@ import settings
 import threading
 from time import sleep
 from Msgs_colors import bcolors
+from network_discovery import active_arp_addresses
 import subprocess
 
 
@@ -103,6 +104,7 @@ class AllvCheck(threading.Thread):
             network = IPv4Network(f"{source}/{address['prefixlen']}", strict=False)
         except (OSError, subprocess.CalledProcessError, ValueError, KeyError, IndexError, StopIteration, TypeError) as error:
             raise RuntimeError('cannot determine the routed IPv4 subnet; set the target IPv4 in setup') from error
+        self.lan_interface = interface
         print(f'Using {interface} on {network} for station IP discovery')
         return network
         
@@ -139,6 +141,17 @@ class AllvCheck(threading.Thread):
             return self._verify_target(sta_ip)
         if network.num_addresses > 256:
             print(f'{network} is too large to probe automatically. Set target IPv4 in setup.')
+            return None
+        try:
+            peers = active_arp_addresses(getattr(self, 'lan_interface', None), network)
+        except RuntimeError as error:
+            print(f'Active ARP discovery unavailable: {error}. Trying the neighbor cache sweep.')
+        else:
+            sta_ip = peers.get(self.targeted_STA.lower())
+            if sta_ip:
+                print(f'Active ARP found target IP: {sta_ip}')
+                return self._verify_target(sta_ip)
+            print(f'No ARP response from target {self.targeted_STA} on {network}.')
             return None
         print(f'Probing {network} to populate ARP for target {self.targeted_STA}...')
         for address in network.hosts():

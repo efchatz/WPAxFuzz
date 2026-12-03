@@ -1,4 +1,5 @@
 import json
+from ipaddress import IPv4Network
 from pathlib import Path
 import sys
 import tempfile
@@ -46,6 +47,20 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(network_discovery.arp_addresses(), {"aa:bb:cc:dd:ee:02": "192.0.2.5"})
             command.assert_called_once_with(["arp", "-a"], capture_output=True, text=True, check=False)
 
+    def test_active_arp_matches_ipv4_to_mac_on_bounded_lan(self):
+        output = "192.0.2.3\tAA:BB:CC:DD:EE:02\ninvalid\tAA:BB:CC:DD:EE:03\n"
+        with patch.object(network_discovery, "routed_ipv4_network", return_value=("eth0", IPv4Network("192.0.2.0/29"))), patch.object(
+            network_discovery.subprocess, "run"
+        ) as command:
+            command.return_value.returncode = 0
+            command.return_value.stdout = output
+            self.assertEqual(network_discovery.active_arp_addresses(), {"aa:bb:cc:dd:ee:02": "192.0.2.3"})
+        self.assertEqual(command.call_args.args[0], ["arp-scan", "--interface", "eth0", "--quiet", "--retry=3", "192.0.2.0/29"])
+
+    def test_active_arp_rejects_large_networks(self):
+        with self.assertRaisesRegex(RuntimeError, "too large"):
+            network_discovery.active_arp_addresses("eth0", "192.0.0.0/16")
+
     def test_setup_selects_discovered_ap_and_associated_station(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
@@ -53,7 +68,9 @@ class DiscoveryTests(unittest.TestCase):
             answers = iter(["1", "6", "1", "", "N"])
             with patch.object(setup, "CONFIG_PATH", path), patch("builtins.input", side_effect=lambda _: next(answers)), patch.object(
                 setup, "scan", return_value=({"aa:bb:cc:dd:ee:01": ("TestNet", 6)}, {"aa:bb:cc:dd:ee:02": "aa:bb:cc:dd:ee:01"})
-            ), patch.object(setup, "arp_addresses", return_value={"aa:bb:cc:dd:ee:02": "192.0.2.5"}), patch.object(setup.subprocess, "run") as command:
+            ), patch.object(setup, "arp_addresses", return_value={}), patch.object(
+                setup, "active_arp_addresses", return_value={"aa:bb:cc:dd:ee:02": "192.0.2.5"}
+            ), patch.object(setup.subprocess, "run") as command:
                 command.return_value.returncode = 0
                 self.assertEqual(setup.main(["--seconds", "1", "--interface", "wlan0"]), 0)
             config = json.loads(path.read_text(encoding="utf-8"))
