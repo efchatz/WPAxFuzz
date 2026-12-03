@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import fuzz
+import beta_fuzzer
 import network_discovery
 import setup
 from fuzzer_init import FuzzerConfig
@@ -97,7 +98,7 @@ class DiscoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
             path.write_text('{"AP_info":{"AP_MAC_ADDRESS":"ff:ff:ff:ff:ff:ff"}}', encoding="utf-8")
-            answers = iter(["1", "6", "1", "", "N"])
+            answers = iter(["1", "6", "1", "", "N", "N"])
             with patch.object(setup, "CONFIG_PATH", path), patch("builtins.input", side_effect=lambda _: next(answers)), patch.object(
                 setup, "scan", return_value=({"aa:bb:cc:dd:ee:01": ("TestNet", 6)}, {"aa:bb:cc:dd:ee:02": "aa:bb:cc:dd:ee:01"})
             ), patch.object(setup, "scan_stations_tshark", return_value={}), patch.object(setup, "ping_subnet_addresses", return_value={"aa:bb:cc:dd:ee:02": "192.0.2.5"}), patch.object(setup, "arp_addresses", return_value={}), patch.object(
@@ -119,7 +120,7 @@ class DiscoveryTests(unittest.TestCase):
         observations = [{}, {station: "aa:bb:cc:dd:ee:03"}]
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
-            answers = iter(["1", "", "1", "", "N"])
+            answers = iter(["1", "", "1", "", "N", "N"])
             with patch.object(setup, "CONFIG_PATH", path), patch("builtins.input", side_effect=lambda _: next(answers)), patch.object(
                 setup, "scan", return_value=(aps, {})
             ) as scans, patch.object(setup, "scan_stations_tshark", side_effect=observations) as captures, patch.object(setup, "ping_subnet_addresses", return_value={}), patch.object(setup, "arp_addresses", return_value={}), patch.object(
@@ -132,6 +133,37 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual([call.args[2] for call in captures.call_args_list], [6, 36])
             self.assertEqual(config["AP_info"]["AP_MAC_ADDRESS"], "aa:bb:cc:dd:ee:03")
             self.assertEqual(config["AP_info"]["AP_CHANNEL"], "36")
+
+    def test_setup_saves_verified_heartbeat_for_selected_station(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            answers = iter(["1", "", "1", "", "N", "y"])
+            monitoring = {"MODE": "heartbeat_beta", "PORT": 8765, "TOKEN": "sample-token"}
+            with patch.object(setup, "CONFIG_PATH", path), patch("builtins.input", side_effect=lambda _: next(answers)), patch.object(
+                setup, "scan", return_value=({"aa:bb:cc:dd:ee:01": ("TestNet", 6)}, {})
+            ), patch.object(setup, "scan_stations_tshark", return_value={"aa:bb:cc:dd:ee:02": "aa:bb:cc:dd:ee:01"}), patch.object(
+                setup, "ping_subnet_addresses", return_value={"aa:bb:cc:dd:ee:02": "192.0.2.5"}
+            ), patch.object(setup, "arp_addresses", return_value={}), patch.object(
+                setup, "active_arp_addresses", return_value={}
+            ), patch.object(setup, "configure_heartbeat", return_value=monitoring) as verify, patch.object(
+                setup.subprocess, "run"
+            ) as command:
+                command.return_value.returncode = 0
+                self.assertEqual(setup.main(["--seconds", "1", "--interface", "wlan0"]), 0)
+            verify.assert_called_once_with("192.0.2.5")
+            self.assertEqual(json.loads(path.read_text())["MONITOR_info"], monitoring)
+
+    def test_heartbeat_setup_requires_target_page_baseline(self):
+        with patch.object(setup, "ask", return_value="8765"), patch("builtins.input", return_value=""), patch.object(
+            beta_fuzzer, "HeartbeatServer"
+        ) as server_type, patch.object(beta_fuzzer, "local_ipv4_for_target", return_value="192.0.2.92"):
+            server_type.return_value.token = "persisted-token"
+            server_type.return_value.baseline.return_value = True
+            result = setup.configure_heartbeat("192.0.2.5")
+        self.assertEqual(result, {"MODE": "heartbeat_beta", "PORT": 8765, "TOKEN": "persisted-token"})
+        server_type.assert_called_once_with("192.0.2.5", 8765)
+        server_type.return_value.start.assert_called_once_with()
+        server_type.return_value.stop.assert_called_once_with()
 
     def test_failed_radio_scan_does_not_offer_or_save_old_targets(self):
         with tempfile.TemporaryDirectory() as directory:

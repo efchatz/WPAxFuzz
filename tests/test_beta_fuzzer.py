@@ -17,6 +17,36 @@ class HeartbeatStub:
 
 
 class BetaFuzzerTests(unittest.TestCase):
+    def test_beta_starts_wizard_when_target_has_no_heartbeat_setup(self):
+        with patch.object(Path, "read_text", return_value='{"MONITOR_info":{}}'), patch(
+            "setup.main", return_value=2,
+        ) as wizard:
+            status = beta_fuzzer.run_beta_menu("ap", "sta", "wlan0", "TestNet")
+        self.assertEqual(status, 2)
+        wizard.assert_called_once_with([])
+
+    def test_beta_reuses_wizard_target_and_heartbeat_settings(self):
+        config = {
+            "AP_info": {"AP_SSID": "TestNet", "AP_MAC_ADDRESS": "aa:bb:cc:dd:ee:01", "AP_CHANNEL": "36"},
+            "STA_info": {"TARGETED_STA_MAC_ADDRESS": "aa:bb:cc:dd:ee:02", "TARGETED_STA_IP_ADDRESS": "192.0.2.5"},
+            "ATT_interface_info": {"ATTACKING_INTERFACE": "wlan0"},
+            "MONITOR_info": {"MODE": "heartbeat_beta", "PORT": 8765, "TOKEN": "persisted-token"},
+        }
+        with patch.object(Path, "read_text", return_value=json.dumps(config)), patch.object(
+            beta_fuzzer, "choose_menu", return_value=1,
+        ), patch.object(beta_fuzzer, "choose_generator", return_value=(lambda: b"A", "test/frame")), patch.object(
+            beta_fuzzer, "ask_positive_int", side_effect=[4, 1],
+        ), patch.object(beta_fuzzer, "HeartbeatServer") as server_type, patch.object(
+            beta_fuzzer, "EventLog"
+        ), patch.object(beta_fuzzer, "BetaRunner") as runner_type, patch.object(
+            beta_fuzzer, "local_ipv4_for_target", return_value="192.0.2.92",
+        ), patch("setup.main") as wizard:
+            runner_type.return_value.run.return_value = {"status": "no_failure", "frames_sent": 1}
+            status = beta_fuzzer.run_beta_menu("old-ap", "old-sta", "old-interface", "OldNet")
+        self.assertEqual(status, 0)
+        server_type.assert_called_once_with("192.0.2.5", 8765, "persisted-token")
+        wizard.assert_not_called()
+
     def test_failed_heartbeat_baseline_sends_no_frames(self):
         with tempfile.TemporaryDirectory() as directory:
             events = beta_fuzzer.EventLog(Path(directory) / "events.jsonl")
@@ -30,7 +60,7 @@ class BetaFuzzerTests(unittest.TestCase):
         sender.assert_not_called()
 
     def test_heartbeat_page_accepts_target_and_records_beat(self):
-        heartbeat = beta_fuzzer.HeartbeatServer("127.0.0.1", 0)
+        heartbeat = beta_fuzzer.HeartbeatServer("127.0.0.1", 0, "persisted-token")
         heartbeat.start()
         try:
             port = heartbeat._server.server_address[1]
@@ -39,8 +69,17 @@ class BetaFuzzerTests(unittest.TestCase):
             with urlopen(f"http://127.0.0.1:{port}/heartbeat?token={heartbeat.token}", timeout=3) as response:
                 self.assertEqual(response.status, 204)
             self.assertTrue(heartbeat.healthy())
+            self.assertEqual(heartbeat.token, "persisted-token")
         finally:
             heartbeat.stop()
+        restarted = beta_fuzzer.HeartbeatServer("127.0.0.1", port, "persisted-token")
+        restarted.start()
+        try:
+            with urlopen(f"http://127.0.0.1:{port}/heartbeat?token=persisted-token", timeout=3) as response:
+                self.assertEqual(response.status, 204)
+            self.assertTrue(restarted.healthy())
+        finally:
+            restarted.stop()
 
     def test_beta_generator_uses_existing_frame_families(self):
         for family in (1, 2, 3):

@@ -31,10 +31,10 @@ MAX_REPLAY_TRIALS = 20
 class HeartbeatServer:
     """Accept heartbeats only from the configured STA IP and this run's token."""
 
-    def __init__(self, target_ip, port=8765):
+    def __init__(self, target_ip, port=8765, token=None):
         self.target_ip = str(IPv4Address(target_ip))
         self.port = port
-        self.token = secrets.token_urlsafe(24)
+        self.token = token or secrets.token_urlsafe(24)
         self.last_seen = None
         self.count = 0
         self._lock = threading.Lock()
@@ -281,6 +281,13 @@ def ask_positive_int(prompt, default, maximum):
         print(f"Enter a number from 1 to {maximum}.")
 
 
+def local_ipv4_for_target(target_ip):
+    route = json.loads(subprocess.check_output(
+        ["ip", "-j", "-4", "route", "get", target_ip], text=True,
+    ))[0]
+    return route.get("prefsrc") or route["src"]
+
+
 def choose_generator(ap_mac, sta_mac, interface, ssid):
     family = choose_menu(("Management", "Control", "Data"), "Select frame family: ")
     if family is None:
@@ -358,9 +365,45 @@ def run_beta_menu(ap_mac, sta_mac, interface, ssid):
     from scapy.all import sendp
     try:
         config = json.loads(Path("src/config.json").read_text(encoding="utf-8"))
-        target_ip = str(IPv4Address(config["STA_info"]["TARGETED_STA_IP_ADDRESS"]))
     except (OSError, ValueError, KeyError, TypeError) as error:
-        print(f"Beta mode needs a saved target IPv4 address: {error}")
+        print(f"Cannot load the saved target: {error}")
+        return 2
+    monitor = config.get("MONITOR_info", {})
+    if monitor.get("MODE") != "heartbeat_beta":
+        print("Heartbeat monitoring has not been configured. Starting the target setup wizard first.")
+        from setup import main as setup_main
+        if setup_main([]):
+            return 2
+        config = json.loads(Path("src/config.json").read_text(encoding="utf-8"))
+        monitor = config.get("MONITOR_info", {})
+    else:
+        print("Saved beta target:")
+        print(f"  AP: {config['AP_info']['AP_SSID']}  {config['AP_info']['AP_MAC_ADDRESS']}  channel {config['AP_info']['AP_CHANNEL']}")
+        print(f"  STA: {config['STA_info']['TARGETED_STA_MAC_ADDRESS']}  IP {config['STA_info']['TARGETED_STA_IP_ADDRESS']}")
+        selection = choose_menu(("Use this target", "Run the setup wizard for a different target"), "Select target: ")
+        if selection is None:
+            return 2
+        if selection == 2:
+            from setup import main as setup_main
+            if setup_main([]):
+                return 2
+            config = json.loads(Path("src/config.json").read_text(encoding="utf-8"))
+            monitor = config.get("MONITOR_info", {})
+    if monitor.get("MODE") != "heartbeat_beta":
+        print("The setup wizard did not configure a heartbeat. Beta mode cannot start.")
+        return 2
+    try:
+        target_ip = str(IPv4Address(config["STA_info"]["TARGETED_STA_IP_ADDRESS"]))
+        ap_mac = config["AP_info"]["AP_MAC_ADDRESS"]
+        sta_mac = config["STA_info"]["TARGETED_STA_MAC_ADDRESS"]
+        interface = config["ATT_interface_info"]["ATTACKING_INTERFACE"]
+        ssid = config["AP_info"]["AP_SSID"]
+        port = int(monitor["PORT"])
+        token = monitor["TOKEN"]
+        if not 1024 <= port <= 65535 or not isinstance(token, str) or not token:
+            raise ValueError("invalid saved heartbeat settings")
+    except (ValueError, KeyError, TypeError) as error:
+        print(f"Invalid saved beta target: {error}. Run setup again.")
         return 2
     selected = choose_generator(ap_mac, sta_mac, interface, ssid)
     if selected is None:
@@ -368,19 +411,14 @@ def run_beta_menu(ap_mac, sta_mac, interface, ssid):
     generator, frame_name = selected
     batch_size = ask_positive_int("Frames per discovery batch", 4, 32)
     max_frames = ask_positive_int("Maximum discovery frames", 200, 2000)
-    port = ask_positive_int("Heartbeat server port", 8765, 65535)
-    heartbeat = HeartbeatServer(target_ip, port)
+    heartbeat = HeartbeatServer(target_ip, port, token)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     events = EventLog(Path("Logs") / f"beta-{stamp}-{secrets.token_hex(3)}.jsonl")
     events.write("session", ap_mac=ap_mac, sta_mac=sta_mac, target_ip=target_ip,
                  interface=interface, frame_name=frame_name, batch_size=batch_size)
     try:
         heartbeat.start()
-        route = json.loads(subprocess.check_output(
-            ["ip", "-j", "-4", "route", "get", target_ip], text=True,
-        ))[0]
-        local_ip = route.get("prefsrc") or route["src"]
-        print(f"Open http://{local_ip}:{port}/ on the target device and keep that page visible.")
+        print(f"Using the wizard's heartbeat page at http://{local_ipv4_for_target(target_ip)}:{port}/.")
         print("Waiting up to 30 seconds for three heartbeats before sending any frames...")
         result = BetaRunner(heartbeat, sendp, generator, interface, events,
                             batch_size=batch_size, max_frames=max_frames).run()

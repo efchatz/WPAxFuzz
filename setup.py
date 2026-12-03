@@ -41,6 +41,35 @@ def choose(items, label):
         print("Choose one of the displayed numbers.")
 
 
+def configure_heartbeat(target_ip):
+    from beta_fuzzer import HeartbeatServer, local_ipv4_for_target
+
+    while True:
+        value = ask("Heartbeat server port", "8765")
+        if value.isdigit() and 1024 <= int(value) <= 65535:
+            port = int(value)
+            break
+        print("Enter a port from 1024 to 65535.")
+    server = HeartbeatServer(target_ip, port)
+    try:
+        server.start()
+        url = f"http://{local_ipv4_for_target(target_ip)}:{port}/"
+        print(f"Open {url} in the selected STA's browser and keep the page visible.")
+        while True:
+            input("After the heartbeat page is open on the STA, press Enter to verify it: ")
+            if server.baseline(timeout=20):
+                print("Heartbeat verified. Keep the page open; it will reconnect when beta mode starts.")
+                return {"MODE": "heartbeat_beta", "PORT": port, "TOKEN": server.token}
+            print("No steady heartbeat arrived from the selected STA IP.")
+            if ask("Retry heartbeat verification? (Y/n)", "Y").lower() != "y":
+                return None
+    except (OSError, ValueError, KeyError, IndexError, subprocess.CalledProcessError) as error:
+        print(f"Could not configure heartbeat: {error}")
+        return None
+    finally:
+        server.stop()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Configure WPAxFuzz")
     parser.add_argument("--manual", action="store_true", help="skip radio discovery")
@@ -200,6 +229,13 @@ def main(argv=None):
             print(f"Could not set {iface} to channel {channel}: {result.stderr.strip()}. No target configuration was saved.")
             return 2
         print(f"Could not set {iface} to channel {channel}: {result.stderr.strip()}. Manual values will be saved.")
+    print(f"Selected target: AP {ssid} {ap_mac} channel {channel}; STA {sta_mac} IP {target_ip}.")
+    if ask("Configure heartbeat replay beta monitoring for this target? (y/N)", "N").lower() == "y":
+        monitoring = configure_heartbeat(target_ip)
+        if monitoring is None:
+            print("Heartbeat setup was not verified. No target configuration was saved.")
+            return 2
+        config["MONITOR_info"] = monitoring
     CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     CONFIG_PATH.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     print(f"Saved {CONFIG_PATH}." + (f" {iface} is set to channel {channel}." if not result.returncode else ""))
