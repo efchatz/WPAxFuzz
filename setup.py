@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from network_discovery import active_arp_addresses, arp_addresses, scan, scan_stations_tshark
+from network_discovery import active_arp_addresses, arp_addresses, ping_subnet_addresses, scan, scan_stations_tshark
 
 
 CONFIG_PATH = Path("src/config.json")
@@ -83,8 +83,14 @@ def main(argv=None):
     if not iface:
         print("A monitor-mode interface is required.")
         return 2
-    aps, stations = {}, {}
+    aps, stations, peers = {}, {}, {}
     if not args.manual:
+        print("Pinging the local IPv4 subnet to discover device addresses...")
+        try:
+            peers = ping_subnet_addresses()
+            print(f"Learned {len(peers)} IP/MAC mapping(s) from the neighbor table.")
+        except RuntimeError as error:
+            print(f"Ping sweep unavailable: {error}. Continuing with Wi-Fi discovery.")
         try:
             print(f"Scanning nearby APs for {args.seconds} seconds...")
             aps, stations = scan(iface, args.seconds, ",".join(map(str, channels)) if channels else None)
@@ -135,7 +141,7 @@ def main(argv=None):
             print("No stations associated with this AP were observed. No target configuration was saved; try a longer scan.")
             return 2
         print("Checking local IPv4 addresses with ARP...")
-        peers = arp_addresses()
+        peers.update(arp_addresses())
         try:
             peers.update(active_arp_addresses())
         except RuntimeError as error:

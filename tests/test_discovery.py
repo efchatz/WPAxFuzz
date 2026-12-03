@@ -78,6 +78,21 @@ class DiscoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "too large"):
             network_discovery.active_arp_addresses("eth0", "192.0.0.0/16")
 
+    def test_ping_sweep_probes_each_host_and_reads_neighbor_table(self):
+        peers = {"aa:bb:cc:dd:ee:02": "192.0.2.2"}
+        with patch.object(network_discovery.subprocess, "run") as command, patch.object(
+            network_discovery, "arp_addresses", return_value=peers
+        ) as neighbors:
+            result = network_discovery.ping_subnet_addresses("eth0", "192.0.2.0/29")
+        self.assertEqual(result, peers)
+        self.assertEqual(sorted(call.args[0][-1] for call in command.call_args_list),
+                         [f"192.0.2.{number}" for number in range(1, 7)])
+        neighbors.assert_called_once_with()
+
+    def test_ping_sweep_rejects_large_networks(self):
+        with self.assertRaisesRegex(RuntimeError, "too large"):
+            network_discovery.ping_subnet_addresses("eth0", "192.0.0.0/16")
+
     def test_setup_selects_discovered_ap_and_associated_station(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
@@ -85,8 +100,8 @@ class DiscoveryTests(unittest.TestCase):
             answers = iter(["1", "6", "1", "", "N"])
             with patch.object(setup, "CONFIG_PATH", path), patch("builtins.input", side_effect=lambda _: next(answers)), patch.object(
                 setup, "scan", return_value=({"aa:bb:cc:dd:ee:01": ("TestNet", 6)}, {"aa:bb:cc:dd:ee:02": "aa:bb:cc:dd:ee:01"})
-            ), patch.object(setup, "scan_stations_tshark", return_value={}), patch.object(setup, "arp_addresses", return_value={}), patch.object(
-                setup, "active_arp_addresses", return_value={"aa:bb:cc:dd:ee:02": "192.0.2.5"}
+            ), patch.object(setup, "scan_stations_tshark", return_value={}), patch.object(setup, "ping_subnet_addresses", return_value={"aa:bb:cc:dd:ee:02": "192.0.2.5"}), patch.object(setup, "arp_addresses", return_value={}), patch.object(
+                setup, "active_arp_addresses", return_value={}
             ), patch.object(setup.subprocess, "run") as command:
                 command.return_value.returncode = 0
                 self.assertEqual(setup.main(["--seconds", "1", "--interface", "wlan0"]), 0)
@@ -107,7 +122,7 @@ class DiscoveryTests(unittest.TestCase):
             answers = iter(["1", "", "1", "", "N"])
             with patch.object(setup, "CONFIG_PATH", path), patch("builtins.input", side_effect=lambda _: next(answers)), patch.object(
                 setup, "scan", return_value=(aps, {})
-            ) as scans, patch.object(setup, "scan_stations_tshark", side_effect=observations) as captures, patch.object(setup, "arp_addresses", return_value={}), patch.object(
+            ) as scans, patch.object(setup, "scan_stations_tshark", side_effect=observations) as captures, patch.object(setup, "ping_subnet_addresses", return_value={}), patch.object(setup, "arp_addresses", return_value={}), patch.object(
                 setup, "active_arp_addresses", return_value={station: "192.0.2.5"}
             ), patch.object(setup.subprocess, "run") as command:
                 command.return_value.returncode = 0
@@ -123,7 +138,7 @@ class DiscoveryTests(unittest.TestCase):
             path = Path(directory) / "config.json"
             previous = '{"AP_info":{"AP_MAC_ADDRESS":"ff:ff:ff:ff:ff:ff"}}'
             path.write_text(previous, encoding="utf-8")
-            with patch.object(setup, "CONFIG_PATH", path), patch.object(setup, "scan", side_effect=RuntimeError("radio unavailable")), patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
+            with patch.object(setup, "CONFIG_PATH", path), patch.object(setup, "ping_subnet_addresses", return_value={}), patch.object(setup, "scan", side_effect=RuntimeError("radio unavailable")), patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
                 self.assertEqual(setup.main(["--seconds", "1", "--interface", "wlan0"]), 2)
             self.assertEqual(path.read_text(encoding="utf-8"), previous)
 
@@ -133,7 +148,7 @@ class DiscoveryTests(unittest.TestCase):
             answers = iter(["1", "6"])
             with patch.object(setup, "CONFIG_PATH", path), patch("builtins.input", side_effect=lambda _: next(answers)), patch.object(
                 setup, "scan", return_value=({"aa:bb:cc:dd:ee:01": ("TestNet", 6)}, {})
-            ), patch.object(setup, "scan_stations_tshark", return_value={}), patch.object(setup, "arp_addresses", return_value={}):
+            ), patch.object(setup, "scan_stations_tshark", return_value={}), patch.object(setup, "ping_subnet_addresses", return_value={}), patch.object(setup, "arp_addresses", return_value={}):
                 self.assertEqual(setup.main(["--seconds", "1", "--interface", "wlan0"]), 2)
             self.assertFalse(path.exists())
 

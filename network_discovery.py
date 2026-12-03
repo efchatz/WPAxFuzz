@@ -1,6 +1,7 @@
 """Read passive Wi-Fi observations and actively discover LAN IPv4 peers."""
 
 import csv
+from concurrent.futures import ThreadPoolExecutor
 from ipaddress import IPv4Address, IPv4Network
 import json
 from pathlib import Path
@@ -158,6 +159,31 @@ def routed_ipv4_network():
         return interface, IPv4Network(f"{source}/{address['prefixlen']}", strict=False)
     except (OSError, subprocess.CalledProcessError, ValueError, KeyError, IndexError, StopIteration, TypeError) as error:
         raise RuntimeError("cannot determine the routed IPv4 subnet") from error
+
+
+def ping_subnet_addresses(interface=None, network=None):
+    """Ping each usable local IPv4 address, then read the ARP entries this creates."""
+    if interface is None or network is None:
+        interface, network = routed_ipv4_network()
+    network = IPv4Network(network, strict=False)
+    if network.num_addresses > 256:
+        raise RuntimeError(f"{network} is too large to ping automatically")
+
+    def probe(address):
+        try:
+            subprocess.run(
+                ["ping", "-n", "-c", "1", "-W", "1", "-I", interface, str(address)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=3, check=False,
+            )
+        except subprocess.TimeoutExpired:
+            pass
+        except OSError as error:
+            raise RuntimeError(f"cannot run ping: {error}") from error
+
+    with ThreadPoolExecutor(max_workers=16) as workers:
+        list(workers.map(probe, network.hosts()))
+    return arp_addresses()
 
 
 def active_arp_addresses(interface=None, network=None):
