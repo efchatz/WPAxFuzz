@@ -49,16 +49,36 @@ class DiscoveryTests(unittest.TestCase):
     def test_setup_selects_discovered_ap_and_associated_station(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
-            answers = iter(["wlan0", "1", "6", "1", "", "N"])
+            path.write_text('{"AP_info":{"AP_MAC_ADDRESS":"ff:ff:ff:ff:ff:ff"}}', encoding="utf-8")
+            answers = iter(["1", "6", "1", "", "N"])
             with patch.object(setup, "CONFIG_PATH", path), patch("builtins.input", side_effect=lambda _: next(answers)), patch.object(
                 setup, "scan", return_value=({"aa:bb:cc:dd:ee:01": ("TestNet", 6)}, {"aa:bb:cc:dd:ee:02": "aa:bb:cc:dd:ee:01"})
             ), patch.object(setup, "arp_addresses", return_value={"aa:bb:cc:dd:ee:02": "192.0.2.5"}), patch.object(setup.subprocess, "run") as command:
                 command.return_value.returncode = 0
-                self.assertEqual(setup.main(["--seconds", "1"]), 0)
+                self.assertEqual(setup.main(["--seconds", "1", "--interface", "wlan0"]), 0)
             config = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(config["AP_info"]["AP_MAC_ADDRESS"], "aa:bb:cc:dd:ee:01")
             self.assertEqual(config["STA_info"]["TARGETED_STA_MAC_ADDRESS"], "aa:bb:cc:dd:ee:02")
             self.assertEqual(config["STA_info"]["TARGETED_STA_IP_ADDRESS"], "192.0.2.5")
+
+    def test_failed_radio_scan_does_not_offer_or_save_old_targets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            previous = '{"AP_info":{"AP_MAC_ADDRESS":"ff:ff:ff:ff:ff:ff"}}'
+            path.write_text(previous, encoding="utf-8")
+            with patch.object(setup, "CONFIG_PATH", path), patch.object(setup, "scan", side_effect=RuntimeError("radio unavailable")), patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
+                self.assertEqual(setup.main(["--seconds", "1", "--interface", "wlan0"]), 2)
+            self.assertEqual(path.read_text(encoding="utf-8"), previous)
+
+    def test_no_associated_station_does_not_save_a_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            answers = iter(["1", "6"])
+            with patch.object(setup, "CONFIG_PATH", path), patch("builtins.input", side_effect=lambda _: next(answers)), patch.object(
+                setup, "scan", return_value=({"aa:bb:cc:dd:ee:01": ("TestNet", 6)}, {})
+            ), patch.object(setup, "arp_addresses", return_value={}):
+                self.assertEqual(setup.main(["--seconds", "1", "--interface", "wlan0"]), 2)
+            self.assertFalse(path.exists())
 
     def test_fuzzer_discovery_can_run_before_menu(self):
         config = FuzzerConfig("aa:bb:cc:dd:ee:01", "wlan0", "aa:bb:cc:dd:ee:02", "TestNet")

@@ -35,9 +35,7 @@ def choose(items, label):
     for index, item in enumerate(items, 1):
         print(f"  {index}. {label(item)}")
     while True:
-        answer = ask("Select a number, or press Enter for manual entry")
-        if not answer:
-            return None
+        answer = ask("Select a number")
         if answer.isdigit() and 1 <= int(answer) <= len(items):
             return items[int(answer) - 1]
         print("Choose one of the displayed numbers.")
@@ -46,6 +44,7 @@ def choose(items, label):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Configure WPAxFuzz")
     parser.add_argument("--manual", action="store_true", help="skip radio discovery")
+    parser.add_argument("--interface", help="monitor-mode interface (detected automatically when omitted)")
     parser.add_argument("--seconds", type=int, default=30, help="total scan duration")
     parser.add_argument(
         "--channels", help="optional comma-separated channels to scan",
@@ -60,16 +59,29 @@ def main(argv=None):
     except ValueError:
         parser.error("--channels must be a comma-separated list of channel numbers")
 
-    try:
-        config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        config = {}
-    for section in ("AP_info", "STA_info", "ATT_interface_info"):
-        config.setdefault(section, {})
-
-    iface = ask("Monitor-mode interface", config["ATT_interface_info"].get("ATTACKING_INTERFACE") or "wlan0")
+    iface = args.interface
     if not iface:
-        print("An interface is required.")
+        result = subprocess.run(["iw", "dev"], capture_output=True, text=True, check=False)
+        interfaces = []
+        current = None
+        for line in result.stdout.splitlines():
+            match = re.match(r"\s*Interface\s+(\S+)", line)
+            if match:
+                current = match.group(1)
+            elif current and line.strip() == "type monitor":
+                interfaces.append(current)
+        if len(interfaces) == 1:
+            iface = interfaces[0]
+            print(f"Using monitor-mode interface {iface}.")
+        elif interfaces:
+            iface = choose(interfaces, lambda item: item)
+        elif args.manual:
+            iface = ask("Monitor-mode interface")
+        else:
+            print("No monitor-mode interface found. Connect the adapter and enable monitor mode first.")
+            return 2
+    if not iface:
+        print("A monitor-mode interface is required.")
         return 2
     aps, stations = {}, {}
     if not args.manual:
@@ -77,36 +89,51 @@ def main(argv=None):
             print(f"Scanning nearby APs for {args.seconds} seconds...")
             aps, stations = scan(iface, args.seconds, ",".join(map(str, channels)) if channels else None)
         except (OSError, RuntimeError) as error:
-            print(f"Radio scan failed: {error}. Continue with manual entry.")
+            print(f"Radio scan failed: {error}. No target configuration was saved.")
+            return 2
+        if not aps:
+            print("No access points found. No target configuration was saved; try a longer scan.")
+            return 2
 
-    print("\nAccess points observed:")
-    ap = choose(sorted(aps.items()), lambda item: f"{item[1][0] or '<hidden>'}  {item[0]}  channel {item[1][1] or '?'}")
-    ap_mac = ap[0] if ap else ask_mac("AP MAC", config["AP_info"].get("AP_MAC_ADDRESS", ""))
-    ssid = ap[1][0] if ap and ap[1][0] else ask("AP SSID", config["AP_info"].get("AP_SSID", ""))
-    channel_default = ap[1][1] if ap else config["AP_info"].get("AP_CHANNEL", "")
+    if args.manual:
+        ap_mac = ask_mac("AP MAC")
+        ssid = ask("AP SSID")
+        channel_default = ""
+    else:
+        print("\nAccess points observed:")
+        ap = choose(sorted(aps.items()), lambda item: f"{item[1][0] or '<hidden>'}  {item[0]}  channel {item[1][1] or '?'}")
+        ap_mac = ap[0]
+        ssid = ap[1][0] or ask("AP SSID (hidden network)")
+        channel_default = ap[1][1]
+    if not ssid:
+        print("An AP SSID is required. No target configuration was saved.")
+        return 2
     while True:
         channel = ask("AP channel", str(channel_default))
         if channel.isdigit() and 1 <= int(channel) <= 196:
             break
         print("Enter a channel number from 1 to 196.")
 
-    if not args.manual and ap:
+    if not args.manual:
         try:
             print(f"Watching channel {channel} for associated stations for {args.seconds} seconds...")
             _, channel_stations = scan(iface, args.seconds, channel)
             stations.update(channel_stations)
         except (OSError, RuntimeError) as error:
-            print(f"Station scan failed: {error}. Continue with available observations.")
+            print(f"Station scan failed: {error}. No target configuration was saved.")
+            return 2
 
     peers = arp_addresses()
     associated = sorted(mac for mac, bssid in stations.items() if bssid == ap_mac)
-    other_peers = sorted(set(peers) - set(associated) - set(aps) - {ap_mac})
-    candidates = [(mac, True) for mac in associated] + [(mac, False) for mac in other_peers]
-    print("\nStations associated with the selected AP, then learned ARP peers:")
-    sta = choose(candidates, lambda item: f"{item[0]}  {peers.get(item[0], 'IP unknown')}  " + ("associated" if item[1] else "ARP only; association unconfirmed"))
-    sta_mac = sta[0] if sta else ask_mac("Target station MAC", config["STA_info"].get("TARGETED_STA_MAC_ADDRESS", ""))
-    previous_ip = config["STA_info"].get("TARGETED_STA_IP_ADDRESS", "") if sta_mac == config["STA_info"].get("TARGETED_STA_MAC_ADDRESS") else ""
-    ip_default = peers.get(sta_mac, previous_ip)
+    if args.manual:
+        sta_mac = ask_mac("Target station MAC")
+    else:
+        if not associated:
+            print("No stations associated with this AP were observed. No target configuration was saved; try a longer scan.")
+            return 2
+        print("\nStations associated with the selected AP:")
+        sta_mac = choose(associated, lambda mac: f"{mac}  {peers.get(mac, 'IP unknown')}")
+    ip_default = peers.get(sta_mac, "")
     while True:
         target_ip = ask("Target station IPv4 (optional; type - to clear)", ip_default)
         if target_ip == "-":
@@ -119,14 +146,12 @@ def main(argv=None):
         except ValueError:
             print("Enter an IPv4 address such as 192.168.1.25, or press Enter to skip.")
 
-    config["AP_info"].update(AP_MAC_ADDRESS=ap_mac, AP_SSID=ssid, AP_CHANNEL=channel)
-    config["STA_info"]["TARGETED_STA_MAC_ADDRESS"] = sta_mac
-    config["STA_info"]["TARGETED_STA_IP_ADDRESS"] = target_ip
-    config["ATT_interface_info"]["ATTACKING_INTERFACE"] = iface
-    config["AP_info"].setdefault("AP_MAC_DIFFERENT_FREQUENCY", "00")
-    config["AP_info"].setdefault("CHANNEL_DIFFERENT_FREQUENCY", "00")
-    config["AP_info"].setdefault("PASSWORD", "")
-    config["ATT_interface_info"].setdefault("MONITORING_INTERFACE", "00")
+    config = {
+        "AP_info": {"AP_MAC_ADDRESS": ap_mac, "AP_SSID": ssid, "AP_CHANNEL": channel,
+                    "AP_MAC_DIFFERENT_FREQUENCY": "00", "CHANNEL_DIFFERENT_FREQUENCY": "00", "PASSWORD": ""},
+        "STA_info": {"TARGETED_STA_MAC_ADDRESS": sta_mac, "TARGETED_STA_IP_ADDRESS": target_ip},
+        "ATT_interface_info": {"ATTACKING_INTERFACE": iface, "MONITORING_INTERFACE": "00"},
+    }
     if ask("Configure optional SAE settings now? (y/N)", "N").lower() == "y":
         config["ATT_interface_info"]["MONITORING_INTERFACE"] = ask(
             "Monitoring interface (00 to skip)",
@@ -140,16 +165,18 @@ def main(argv=None):
             "Other channel (00 to skip)",
             config["AP_info"]["CHANNEL_DIFFERENT_FREQUENCY"],
         )
-        password = getpass("AP password (press Enter to keep current): ")
+        password = getpass("AP password (press Enter to skip): ")
         if password:
             config["AP_info"]["PASSWORD"] = password
-    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    CONFIG_PATH.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     result = subprocess.run(["iw", "dev", iface, "set", "channel", channel], capture_output=True, text=True, check=False)
     if result.returncode:
-        print(f"Saved {CONFIG_PATH}. Set {iface} to channel {channel} before fuzzing: {result.stderr.strip()}")
-    else:
-        print(f"Saved {CONFIG_PATH}; {iface} is set to channel {channel}.")
+        if not args.manual:
+            print(f"Could not set {iface} to channel {channel}: {result.stderr.strip()}. No target configuration was saved.")
+            return 2
+        print(f"Could not set {iface} to channel {channel}: {result.stderr.strip()}. Manual values will be saved.")
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG_PATH.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    print(f"Saved {CONFIG_PATH}." + (f" {iface} is set to channel {channel}." if not result.returncode else ""))
     return 0
 
 
