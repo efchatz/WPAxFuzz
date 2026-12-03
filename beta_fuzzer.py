@@ -251,7 +251,10 @@ class BetaRunner:
             return {"status": "baseline_failed"}
         self.last_healthy = monotonic()
         self.events.write("baseline_ready")
+        print("Heartbeat verified. Starting discovery batches.", flush=True)
         generated = 0
+        completed_batches = 0
+        total_batches = (self.max_frames + self.batch_size - 1) // self.batch_size
         while generated < self.max_frames:
             batch = []
             for _ in range(min(self.batch_size, self.max_frames - generated)):
@@ -265,9 +268,12 @@ class BetaRunner:
                 cutoff = self.last_healthy - CANDIDATE_WINDOW_SECONDS
                 candidates = [item for item in self.sent if item[0] >= cutoff]
                 self.events.write("loss_confirmed", candidate_ids=[item[1] for item in candidates])
+                print(f"Heartbeat loss confirmed. Paused after {self.send_id} frames; replaying {len(candidates)} candidates.", flush=True)
                 return self.replay(candidates)
             self.last_healthy = monotonic()
             self.events.write("batch_healthy", sent_count=self.send_id)
+            completed_batches += 1
+            print(f"Batch {completed_batches}/{total_batches}: {self.send_id}/{self.max_frames} frames sent; heartbeat healthy.", flush=True)
             while self.sent and self.sent[0][0] < self.last_healthy - CANDIDATE_WINDOW_SECONDS:
                 self.sent.popleft()
         return {"status": "no_failure", "frames_sent": self.send_id}
@@ -405,6 +411,7 @@ def run_beta_menu(ap_mac, sta_mac, interface, ssid):
     except (ValueError, KeyError, TypeError) as error:
         print(f"Invalid saved beta target: {error}. Run setup again.")
         return 2
+    print(f"Beta target confirmed: AP {ssid} {ap_mac}; STA {sta_mac} at {target_ip}.")
     selected = choose_generator(ap_mac, sta_mac, interface, ssid)
     if selected is None:
         return 2
@@ -419,7 +426,8 @@ def run_beta_menu(ap_mac, sta_mac, interface, ssid):
     try:
         heartbeat.start()
         print(f"Using the wizard's heartbeat page at http://{local_ipv4_for_target(target_ip)}:{port}/.")
-        print("Waiting up to 30 seconds for three heartbeats before sending any frames...")
+        print("Waiting up to 30 seconds for three heartbeats before sending any frames...", flush=True)
+        print(f"A full {max_frames}-frame run has {(max_frames + batch_size - 1) // batch_size} observation pauses of {SETTLE_SECONDS:g} seconds each.", flush=True)
         result = BetaRunner(heartbeat, sendp, generator, interface, events,
                             batch_size=batch_size, max_frames=max_frames).run()
         events.write("session_result", **result)
