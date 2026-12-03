@@ -12,6 +12,17 @@ from fuzzer_init import FuzzerConfig
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_scan_uses_noninteractive_mode_and_reports_early_exit(self):
+        with patch.object(network_discovery.subprocess, "Popen") as launch:
+            launch.return_value.wait.return_value = 1
+            launch.return_value.poll.return_value = 1
+            with self.assertRaisesRegex(RuntimeError, "airodump-ng exited with status 1"):
+                network_discovery.scan("wlan0", 1)
+        command = launch.call_args.args[0]
+        self.assertIn("--background", command)
+        self.assertEqual(command[command.index("--background") + 1], "1")
+        self.assertEqual(launch.call_args.kwargs["stdin"], network_discovery.subprocess.DEVNULL)
+
     def test_airodump_csv_keeps_station_association(self):
         rows = (
             "BSSID, First time seen, Last time seen, channel, Speed, Privacy, Cipher, Authentication, Power, # beacons, # IV, LAN IP, ID-length, ESSID, Key\n"

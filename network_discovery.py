@@ -38,30 +38,34 @@ def parse_airodump_csv(path):
 def scan(interface, seconds, channels=None):
     with TemporaryDirectory(prefix="wpaxfuzz-scan-") as directory:
         prefix = Path(directory) / "capture"
-        command = ["airodump-ng", "--output-format", "csv", "--write-interval", "1"]
+        command = ["airodump-ng", "--background", "1", "--output-format", "csv", "--write-interval", "1"]
         if channels:
             command += ["--channel", channels]
         command += ["--write", str(prefix), interface]
-        try:
-            process = subprocess.Popen(
-                command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            )
-        except OSError as error:
-            raise RuntimeError(f"cannot start airodump-ng: {error}") from error
-        try:
-            status = process.wait(timeout=seconds)
-            if status:
-                raise RuntimeError(f"airodump-ng exited with status {status}")
-        except subprocess.TimeoutExpired:
-            pass
-        finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
+        error_path = Path(directory) / "airodump.err"
+        with error_path.open("w", encoding="utf-8") as errors:
+            try:
+                process = subprocess.Popen(
+                    command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors,
+                )
+            except OSError as error:
+                raise RuntimeError(f"cannot start airodump-ng: {error}") from error
+            try:
+                status = process.wait(timeout=seconds)
+                if status:
+                    errors.flush()
+                    detail = error_path.read_text(encoding="utf-8", errors="replace").strip()[-500:]
+                    raise RuntimeError(f"airodump-ng exited with status {status}: {detail or 'no error output'}")
+            except subprocess.TimeoutExpired:
+                pass
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
         csv_path = prefix.with_name(prefix.name + "-01.csv")
         if not csv_path.exists():
             raise RuntimeError("airodump-ng did not produce a CSV scan")

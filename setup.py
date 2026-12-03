@@ -67,7 +67,7 @@ def main(argv=None):
     for section in ("AP_info", "STA_info", "ATT_interface_info"):
         config.setdefault(section, {})
 
-    iface = ask("Monitor-mode interface", config["ATT_interface_info"].get("ATTACKING_INTERFACE", ""))
+    iface = ask("Monitor-mode interface", config["ATT_interface_info"].get("ATTACKING_INTERFACE") or "wlan0")
     if not iface:
         print("An interface is required.")
         return 2
