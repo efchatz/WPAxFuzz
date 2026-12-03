@@ -1,0 +1,23 @@
+services:
+  wpaxfuzz:
+    build: .
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    stdin_open: true
+    tty: true
+    volumes:
+      - ./src/config.json:/app/src/config.json:ro
+      - ./Logs:/app/Logs
+  setup:
+    build: .
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    stdin_open: true
+    tty: true
+    command: ["python3", "setup.py"]
+    volumes:
+      - ./src/config.json:/app/src/config.json

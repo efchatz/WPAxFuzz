@@ -1,0 +1,10 @@
+.git
+.agents
+.codex
+.aws
+__pycache__/
+*.py[cod]
+.pytest_cache/
+Logs/
+src/config.json
+blab
