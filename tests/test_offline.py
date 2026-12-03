@@ -2,6 +2,7 @@
 
 import contextlib
 from datetime import datetime
+from ipaddress import IPv4Network
 import io
 import json
 import os
@@ -232,6 +233,35 @@ class RenderingTests(unittest.TestCase):
 
 
 class ArpLookupTests(unittest.TestCase):
+    def test_subnet_uses_routed_interface_not_first_host_address(self):
+        outputs = iter((
+            '[{"dev":"eth0","src":"192.168.1.56"}]',
+            '[{"addr_info":[{"local":"192.168.1.56","prefixlen":24}]}]',
+        ))
+        monitor = AllvCheck("aa:bb:cc:dd:ee:ff", "fuzzing")
+        with patch("subprocess.check_output", side_effect=lambda *args, **kwargs: next(outputs)) as command:
+            self.assertEqual(monitor.find_LAN_prefix(), IPv4Network("192.168.1.0/24"))
+        self.assertEqual(command.call_args_list[0].args[0], ['ip', '-j', '-4', 'route', 'get', '1.1.1.1'])
+
+    def test_scan_checks_later_addresses_before_reporting_missing_target(self):
+        monitor = AllvCheck("aa:bb:cc:dd:ee:ff", "fuzzing")
+        with patch.object(monitor, "pingg", return_value="found"), patch.object(monitor, "_lookup_arp_ipv4", side_effect=[None, None, None, "192.0.2.3"]), patch(
+            "Connection_monitors.AlivenessCheck._probe_ipv4", return_value=1
+        ) as probe:
+            self.assertEqual(monitor.find_IP_of_STA(IPv4Network("192.0.2.0/29")), "192.0.2.3")
+        self.assertEqual(probe.call_count, 3)
+
+    def test_explicit_target_ip_skips_subnet_scan(self):
+        monitor = AllvCheck("aa:bb:cc:dd:ee:ff", "fuzzing")
+        with patch.object(monitor, "pingg", return_value="found"), patch.object(monitor, "_lookup_arp_ipv4") as lookup:
+            self.assertEqual(monitor.find_IP_of_STA(None, "192.0.2.9"), "192.0.2.9")
+        lookup.assert_not_called()
+
+    def test_unanswered_ping_does_not_claim_a_station_disconnect(self):
+        monitor = AllvCheck("aa:bb:cc:dd:ee:ff", "fuzzing")
+        with patch.object(monitor, "pingg", return_value="notfound"):
+            self.assertIsNone(monitor.find_IP_of_STA(None, "192.0.2.9"))
+
     def test_matches_only_the_mac_column_and_returns_an_ipv4_address(self):
         entries = (
             "aa:bb:cc:dd:ee:ff (192.0.2.1) at 00:11:22:33:44:55 on eth0\n"
@@ -275,7 +305,7 @@ class MonitorPingTests(unittest.TestCase):
                 with patch("subprocess.call", return_value=status) as command:
                     self.assertEqual(self.monitor.pingg("192.0.2.1"), expected)
                 command.assert_called_once_with(
-                    ["ping", "-f", "-c", "1", "-W", "1", "192.0.2.1"],
+                    ["ping", "-n", "-c", "1", "-W", "1", "192.0.2.1"],
                     stdout=subprocess.DEVNULL,
                 )
 

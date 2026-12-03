@@ -2,6 +2,7 @@
 
 import argparse
 from getpass import getpass
+from ipaddress import IPv4Address
 import json
 from pathlib import Path
 import re
@@ -104,9 +105,23 @@ def main(argv=None):
     print("\nStations associated with the selected AP, then learned ARP peers:")
     sta = choose(candidates, lambda item: f"{item[0]}  {peers.get(item[0], 'IP unknown')}  " + ("associated" if item[1] else "ARP only; association unconfirmed"))
     sta_mac = sta[0] if sta else ask_mac("Target station MAC", config["STA_info"].get("TARGETED_STA_MAC_ADDRESS", ""))
+    previous_ip = config["STA_info"].get("TARGETED_STA_IP_ADDRESS", "") if sta_mac == config["STA_info"].get("TARGETED_STA_MAC_ADDRESS") else ""
+    ip_default = peers.get(sta_mac, previous_ip)
+    while True:
+        target_ip = ask("Target station IPv4 (optional; type - to clear)", ip_default)
+        if target_ip == "-":
+            target_ip = ""
+        if not target_ip:
+            break
+        try:
+            target_ip = str(IPv4Address(target_ip))
+            break
+        except ValueError:
+            print("Enter an IPv4 address such as 192.168.1.25, or press Enter to skip.")
 
     config["AP_info"].update(AP_MAC_ADDRESS=ap_mac, AP_SSID=ssid, AP_CHANNEL=channel)
     config["STA_info"]["TARGETED_STA_MAC_ADDRESS"] = sta_mac
+    config["STA_info"]["TARGETED_STA_IP_ADDRESS"] = target_ip
     config["ATT_interface_info"]["ATTACKING_INTERFACE"] = iface
     config["AP_info"].setdefault("AP_MAC_DIFFERENT_FREQUENCY", "00")
     config["AP_info"].setdefault("CHANNEL_DIFFERENT_FREQUENCY", "00")

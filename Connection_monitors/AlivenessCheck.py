@@ -1,12 +1,13 @@
-from ipaddress import IPv4Address
+from ipaddress import IPv4Address, IPv4Network
+import json
 import logging
+from pathlib import Path
 
 import settings
 import threading
 from time import sleep
 from Msgs_colors import bcolors
 import subprocess
-import os
 
 
 logger = logging.getLogger(__name__)
@@ -16,8 +17,16 @@ def _ping_ipv4(address, wait):
     # Validate the address before handing it to the executable as an argument.
     target = str(IPv4Address(address))
     return subprocess.call(
-        ["ping", "-f", "-c", "1", "-W", wait, target],
+        ["ping", "-n", "-c", "1", "-W", wait, target],
         stdout=subprocess.DEVNULL,
+    )
+
+
+def _probe_ipv4(address):
+    target = str(IPv4Address(address))
+    return subprocess.call(
+        ["ping", "-n", "-c", "1", "-W", "0.1", target],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
 
 
@@ -29,8 +38,20 @@ class AllvCheck(threading.Thread):
         self.mode = mode
              
     def run(self):
-        ip_prefix = self.find_LAN_prefix()
-        targeted_sta_IP = self.find_IP_of_STA(ip_prefix)
+        try:
+            target_ip = json.loads(Path('src/config.json').read_text(encoding='utf-8')).get('STA_info', {}).get('TARGETED_STA_IP_ADDRESS', '')
+            target_ip = str(IPv4Address(target_ip)) if target_ip else None
+            network = None if target_ip else self.find_LAN_prefix()
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
+            print(f'Cannot determine the target network: {error}')
+            settings.IP_not_alive = True
+            settings.retrieving_IP = True
+            return
+        targeted_sta_IP = self.find_IP_of_STA(network, target_ip)
+        if targeted_sta_IP is None:
+            settings.IP_not_alive = True
+            settings.retrieving_IP = True
+            return
         if self.mode == 'fuzzing':
             while True:
                 sleep(1)
@@ -69,16 +90,21 @@ class AllvCheck(threading.Thread):
         return 'found' if status == 0 else 'notfound'
 
     def find_LAN_prefix(self):
-        while True:
-            print("\n\n" + bcolors.OKGREEN + '----Retrieving your IP address----' + bcolors.ENDC)
-            ip_prefix = subprocess.check_output(['hostname -I | cut -d "." -f 1,2,3 '], shell=True)
-            ip_prefix = ip_prefix[:-1].decode("utf-8")
-            if len(ip_prefix) > 5:
-                print('\nFound IP prefix: '+ ip_prefix + ' ')
-                return ip_prefix
-            else:
-                print('Could not retrieve your IP address! Retrying in 3s.')
-                sleep(3)
+        """Use the routed IPv4 interface rather than the first hostname address."""
+        try:
+            route = json.loads(subprocess.check_output(
+                ['ip', '-j', '-4', 'route', 'get', '1.1.1.1'], text=True
+            ))[0]
+            interface, source = route['dev'], route['prefsrc'] if 'prefsrc' in route else route['src']
+            addresses = json.loads(subprocess.check_output(
+                ['ip', '-j', '-4', 'addr', 'show', 'dev', interface], text=True
+            ))[0]['addr_info']
+            address = next(item for item in addresses if item.get('local') == source)
+            network = IPv4Network(f"{source}/{address['prefixlen']}", strict=False)
+        except (OSError, subprocess.CalledProcessError, ValueError, KeyError, IndexError, StopIteration, TypeError) as error:
+            raise RuntimeError('cannot determine the routed IPv4 subnet; set the target IPv4 in setup') from error
+        print(f'Using {interface} on {network} for station IP discovery')
+        return network
         
     def _lookup_arp_ipv4(self):
         try:
@@ -104,37 +130,34 @@ class AllvCheck(threading.Thread):
                 continue
         return None
 
-    def find_IP_of_STA(self, ip_prefix):
-        temp = ip_prefix
-        print('\n\n' + bcolors.OKGREEN + '----Pinging all hosts with an IP prefix of: ' + ip_prefix + '.xx----' + bcolors.ENDC)
-        found = False
-        while not found:
-            sleep(0.5)
-            for i in range(1,254):
-                ip_prefix += '.' + str(i)
-                try:
-                    _ping_ipv4(ip_prefix, "0.01")
-                except (OSError, ValueError):
-                    logger.exception("Could not run the address discovery ping")
-                ip_prefix = temp	
-                sta_Ip = self._lookup_arp_ipv4()
-                if sta_Ip is not None:
-                    print('\nRetrieved IP of MAC: ' + self.targeted_STA + '   is   ' + sta_Ip + '\n' )
-                    found = 1
-                    responsive = self.pingg(sta_Ip)
-                    while responsive == 'notfound' or responsive == '1':
-                        if responsive == '1': #look at pingg function, exception has been triggered
-                            print('Sleeping 10s because something went really wrong. Check your WNIC')
-                            sleep(10)
-                        else:
-                            print('\n' + bcolors.WARNING + 'Pinging stopped responding' + bcolors.ENDC)
-                            input(bcolors.WARNING + 'Get the STA back online and press enter: ' + bcolors.ENDC)
-                        responsive = self.pingg(sta_Ip)
-                    print("\nSTA is responsive")
-                    settings.retrieving_IP = True
-                    return sta_Ip
-                else: 
-                    print('\n' + bcolors.FAIL + 'Could not find the IP of MAC: ' + bcolors.ENDC + self.targeted_STA)
-                    settings.IP_not_alive = True
-                    settings.retrieving_IP = True
-                    os._exit(0)
+    def find_IP_of_STA(self, network, target_ip=None):
+        if target_ip:
+            print(f'Using configured target IPv4: {target_ip}')
+            return self._verify_target(str(IPv4Address(target_ip)))
+        sta_ip = self._lookup_arp_ipv4()
+        if sta_ip:
+            return self._verify_target(sta_ip)
+        if network.num_addresses > 256:
+            print(f'{network} is too large to probe automatically. Set target IPv4 in setup.')
+            return None
+        print(f'Probing {network} to populate ARP for target {self.targeted_STA}...')
+        for address in network.hosts():
+            try:
+                _probe_ipv4(str(address))
+            except (OSError, ValueError):
+                logger.exception('Could not run the address discovery ping')
+                break
+            sta_ip = self._lookup_arp_ipv4()
+            if sta_ip:
+                print(f'Retrieved target IP: {sta_ip}')
+                return self._verify_target(sta_ip)
+        print(f'No ARP entry for target {self.targeted_STA}. Confirm its IP or network path in setup.')
+        return None
+
+    def _verify_target(self, address):
+        if self.pingg(address) != 'found':
+            print(f'Target IPv4 {address} does not answer ICMP echo. The aliveness monitor cannot classify disconnects; no fuzzing started.')
+            return None
+        print(f'Target {address} answered ICMP echo.')
+        settings.retrieving_IP = True
+        return address

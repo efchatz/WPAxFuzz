@@ -38,7 +38,7 @@ class DiscoveryTests(unittest.TestCase):
     def test_setup_selects_discovered_ap_and_associated_station(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"
-            answers = iter(["wlan0", "1", "6", "1", "N"])
+            answers = iter(["wlan0", "1", "6", "1", "", "N"])
             with patch.object(setup, "CONFIG_PATH", path), patch("builtins.input", side_effect=lambda _: next(answers)), patch.object(
                 setup, "scan", return_value=({"aa:bb:cc:dd:ee:01": ("TestNet", 6)}, {"aa:bb:cc:dd:ee:02": "aa:bb:cc:dd:ee:01"})
             ), patch.object(setup, "arp_addresses", return_value={"aa:bb:cc:dd:ee:02": "192.0.2.5"}), patch.object(setup.subprocess, "run") as command:
@@ -47,6 +47,7 @@ class DiscoveryTests(unittest.TestCase):
             config = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(config["AP_info"]["AP_MAC_ADDRESS"], "aa:bb:cc:dd:ee:01")
             self.assertEqual(config["STA_info"]["TARGETED_STA_MAC_ADDRESS"], "aa:bb:cc:dd:ee:02")
+            self.assertEqual(config["STA_info"]["TARGETED_STA_IP_ADDRESS"], "192.0.2.5")
 
     def test_fuzzer_discovery_can_run_before_menu(self):
         config = FuzzerConfig("aa:bb:cc:dd:ee:01", "wlan0", "aa:bb:cc:dd:ee:02", "TestNet")
