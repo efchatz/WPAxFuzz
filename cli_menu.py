@@ -14,6 +14,7 @@ MAIN_OPTIONS = (
     'Fuzz Control Frames',
     f"Fuzz Data Frames {bcolors.WARNING}(BETA){bcolors.ENDC}",
     'DoS attack module',
+    'Causal fuzzing with heartbeat (BETA)',
 )
 
 MANAGEMENT_OPTIONS = (

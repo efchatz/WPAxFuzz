@@ -1,0 +1,400 @@
+"""Opt-in heartbeat fuzzing with timed candidate capture and replay."""
+
+from collections import deque
+from datetime import datetime, timezone
+from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import IPv4Address
+import json
+from pathlib import Path
+import secrets
+import subprocess
+import threading
+from time import monotonic, monotonic_ns, sleep
+from urllib.parse import parse_qs, urlsplit
+
+from cli_input import read_mode
+from cli_menu import (
+    CONTROL_EXTENSION_OPTIONS, CONTROL_OPTIONS, DATA_OPTIONS, MANAGEMENT_OPTIONS,
+    choose_frame, choose_menu, read_direction,
+)
+
+
+HEARTBEAT_MAX_AGE = 3.5
+CHECK_INTERVAL = 1.0
+MISSES_TO_CONFIRM = 3
+SETTLE_SECONDS = 4.0
+CANDIDATE_WINDOW_SECONDS = 15.0
+MAX_REPLAY_TRIALS = 20
+
+
+class HeartbeatServer:
+    """Accept heartbeats only from the configured STA IP and this run's token."""
+
+    def __init__(self, target_ip, port=8765):
+        self.target_ip = str(IPv4Address(target_ip))
+        self.port = port
+        self.token = secrets.token_urlsafe(24)
+        self.last_seen = None
+        self.count = 0
+        self._lock = threading.Lock()
+        self._server = None
+        self._thread = None
+
+    def start(self):
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                path = urlsplit(self.path)
+                if self.client_address[0] != owner.target_ip:
+                    self.send_error(403)
+                    return
+                if path.path == "/":
+                    page = (
+                        "<!doctype html><meta name='viewport' content='width=device-width'>"
+                        "<h1>WPAxFuzz heartbeat</h1><p>Keep this page open while testing.</p>"
+                        "<p id='status'>Connecting...</p><script>"
+                        f"const token={json.dumps(owner.token)};"
+                        "async function beat(){try{const r=await fetch('/heartbeat?token='+"
+                        "encodeURIComponent(token)+'&t='+Date.now(),{cache:'no-store'});"
+                        "document.getElementById('status').textContent=r.ok?'Connected':'Server rejected heartbeat';}"
+                        "catch(e){document.getElementById('status').textContent='Connection lost';}}"
+                        "beat();setInterval(beat,1000);</script>"
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Length", str(len(page)))
+                    self.end_headers()
+                    self.wfile.write(page)
+                elif path.path == "/heartbeat" and parse_qs(path.query).get("token") == [owner.token]:
+                    with owner._lock:
+                        owner.last_seen = monotonic()
+                        owner.count += 1
+                    self.send_response(204)
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                else:
+                    self.send_error(404)
+
+            def log_message(self, _format, *_args):
+                return
+
+        self._server = ThreadingHTTPServer(("0.0.0.0", self.port), Handler)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        if self._server:
+            self._server.shutdown()
+            self._server.server_close()
+            self._thread.join(timeout=3)
+
+    def healthy(self):
+        with self._lock:
+            last_seen = self.last_seen
+        return last_seen is not None and monotonic() - last_seen <= HEARTBEAT_MAX_AGE
+
+    def baseline(self, timeout=30):
+        deadline = monotonic() + timeout
+        consecutive = 0
+        previous_count = -1
+        while monotonic() < deadline:
+            with self._lock:
+                count = self.count
+            if count > previous_count and self.healthy():
+                consecutive += 1
+            else:
+                consecutive = 0
+            if consecutive >= 3:
+                return True
+            previous_count = count
+            sleep(CHECK_INTERVAL)
+        return False
+
+
+class EventLog:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._file = self.path.open("w", encoding="utf-8")
+        self.sequence = 0
+
+    def write(self, kind, **details):
+        self.sequence += 1
+        record = {
+            "seq": self.sequence,
+            "kind": kind,
+            "wall_time_utc": datetime.now(timezone.utc).isoformat(),
+            "monotonic_ns": monotonic_ns(),
+            **details,
+        }
+        self._file.write(json.dumps(record, sort_keys=True) + "\n")
+        self._file.flush()
+        return record
+
+    def close(self):
+        self._file.close()
+
+
+def confirmed_loss(heartbeat, events, phase):
+    """Require repeated misses; a single delayed browser heartbeat is inconclusive."""
+    for attempt in range(MISSES_TO_CONFIRM):
+        healthy = heartbeat.healthy()
+        events.write("health_observation", phase=phase, healthy=healthy, attempt=attempt + 1)
+        if healthy:
+            return False
+        if attempt + 1 < MISSES_TO_CONFIRM:
+            sleep(CHECK_INTERVAL)
+    return True
+
+
+def wait_for_recovery(heartbeat, events, timeout=90):
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
+        if heartbeat.baseline(timeout=4):
+            events.write("recovered")
+            return True
+    events.write("recovery_timeout")
+    return False
+
+
+def frame_hex(frame):
+    return bytes(frame).hex()
+
+
+class BetaRunner:
+    def __init__(self, heartbeat, sender, generator, interface, events, *, batch_size=4, max_frames=200):
+        self.heartbeat = heartbeat
+        self.sender = sender
+        self.generator = generator
+        self.interface = interface
+        self.events = events
+        self.batch_size = batch_size
+        self.max_frames = max_frames
+        self.sent = deque()
+        self.send_id = 0
+        self.last_healthy = None
+
+    def send_frame(self, frame, phase):
+        # A generated or attempted frame is never logged as transmitted.
+        self.sender(frame, iface=self.interface, count=1, verbose=0)
+        self.send_id += 1
+        raw = frame_hex(frame)
+        record = self.events.write(
+            "sent", send_id=self.send_id, phase=phase,
+            sha256=sha256(bytes.fromhex(raw)).hexdigest(), frame_hex=raw,
+        )
+        self.sent.append((monotonic(), self.send_id, frame))
+        return record
+
+    def trial(self, frames, phase):
+        if not self.heartbeat.healthy():
+            self.events.write("trial_skipped_unhealthy", phase=phase)
+            return None
+        for frame in frames:
+            if not self.heartbeat.healthy():
+                self.events.write("paused_on_first_miss", phase=phase)
+                return True if confirmed_loss(self.heartbeat, self.events, phase) else None
+            self.send_frame(frame, phase)
+        sleep(SETTLE_SECONDS)
+        return confirmed_loss(self.heartbeat, self.events, phase)
+
+    def recover(self):
+        print("Waiting for the target heartbeat to recover. Reconnect it or reopen the page if needed.")
+        return wait_for_recovery(self.heartbeat, self.events)
+
+    def replay(self, candidates):
+        if not self.recover():
+            return {"status": "unconfirmed_no_recovery", "candidate_ids": [item[1] for item in candidates]}
+        current = list(candidates)
+        trials = 0
+
+        def test(items, label):
+            nonlocal trials
+            if trials >= MAX_REPLAY_TRIALS:
+                return None
+            trials += 1
+            outcome = self.trial([item[2] for item in items], label)
+            self.events.write("replay_result", phase=label, candidate_ids=[item[1] for item in items], outcome=outcome)
+            if outcome and not self.recover():
+                return "no_recovery"
+            return outcome
+
+        initial = test(current, "replay_full")
+        if initial is not True:
+            return {"status": "not_reproduced" if initial is False else "inconclusive", "candidate_ids": [item[1] for item in current]}
+        while len(current) > 1 and trials < MAX_REPLAY_TRIALS:
+            midpoint = len(current) // 2
+            reduced = False
+            for label, half in (("replay_first_half", current[:midpoint]), ("replay_second_half", current[midpoint:])):
+                outcome = test(half, label)
+                if outcome == "no_recovery" or outcome is None:
+                    return {"status": "inconclusive", "candidate_ids": [item[1] for item in current]}
+                if outcome:
+                    current = half
+                    reduced = True
+                    break
+            if not reduced:
+                break
+        # One initial reproduction plus two independent repeats are required.
+        repeats = [test(current, "replay_confirmation") for _ in range(2)]
+        status = "reproduced_single_frame" if len(current) == 1 and repeats == [True, True] else (
+            "reproduced_sequence" if repeats == [True, True] else "inconclusive"
+        )
+        return {"status": status, "candidate_ids": [item[1] for item in current], "trials": trials}
+
+    def run(self):
+        if not self.heartbeat.baseline():
+            self.events.write("baseline_failed")
+            return {"status": "baseline_failed"}
+        self.last_healthy = monotonic()
+        self.events.write("baseline_ready")
+        generated = 0
+        while generated < self.max_frames:
+            batch = []
+            for _ in range(min(self.batch_size, self.max_frames - generated)):
+                batch.append(self.generator())
+                generated += 1
+            outcome = self.trial(batch, "discovery")
+            if outcome is None:
+                self.events.write("stopped_unhealthy")
+                return {"status": "stopped_unhealthy"}
+            if outcome:
+                cutoff = self.last_healthy - CANDIDATE_WINDOW_SECONDS
+                candidates = [item for item in self.sent if item[0] >= cutoff]
+                self.events.write("loss_confirmed", candidate_ids=[item[1] for item in candidates])
+                return self.replay(candidates)
+            self.last_healthy = monotonic()
+            self.events.write("batch_healthy", sent_count=self.send_id)
+            while self.sent and self.sent[0][0] < self.last_healthy - CANDIDATE_WINDOW_SECONDS:
+                self.sent.popleft()
+        return {"status": "no_failure", "frames_sent": self.send_id}
+
+
+def ask_positive_int(prompt, default, maximum):
+    while True:
+        raw = input(f"{prompt} [{default}]: ").strip() or str(default)
+        if raw.isdigit() and 1 <= int(raw) <= maximum:
+            return int(raw)
+        print(f"Enter a number from 1 to {maximum}.")
+
+
+def choose_generator(ap_mac, sta_mac, interface, ssid):
+    family = choose_menu(("Management", "Control", "Data"), "Select frame family: ")
+    if family is None:
+        return None
+    mode = read_mode()
+    if mode is None:
+        return None
+    if family == 1:
+        from Mngmt_frames.Beacon import Beacon
+        from Mngmt_frames.Probe_request import ProbeReq
+        from Mngmt_frames.Probe_response import Proberesp
+        from Mngmt_frames.AssoReq import AssoReq
+        from Mngmt_frames.AssoResp import AssoResp
+        from Mngmt_frames.ReassoReq import ReassoReq
+        from Mngmt_frames.ReassoResp import ReassoResp
+        from Mngmt_frames.Authentication import Authentication
+
+        choice = choose_frame(MANAGEMENT_OPTIONS)
+        if choice is None:
+            return None
+        direction = read_direction() if choice in (1, 3, 5, 7) and mode == "random" else 1
+        if direction is None:
+            return None
+        classes = (Beacon, ProbeReq, Proberesp, AssoReq, AssoResp, ReassoReq, ReassoResp, Authentication)
+        cls = classes[choice - 1]
+        if choice in (1, 3):
+            instance = cls(mode, MANAGEMENT_OPTIONS[choice - 1], sta_mac, ap_mac, interface, ssid, direction)
+        elif choice in (2, 4, 6):
+            instance = cls(mode, MANAGEMENT_OPTIONS[choice - 1], ap_mac, sta_mac, interface, ssid)
+        elif choice == 7:
+            instance = cls(mode, MANAGEMENT_OPTIONS[choice - 1], sta_mac, ap_mac, interface, direction)
+        elif choice == 5:
+            instance = cls(mode, MANAGEMENT_OPTIONS[choice - 1], sta_mac, ap_mac, interface, direction)
+        else:
+            instance = cls(mode, MANAGEMENT_OPTIONS[choice - 1], ap_mac, sta_mac, interface)
+        stages = [(name, state["send_function"]) for name, state in instance.fuzzer_state.items()
+                  if not (choice == 8 and name == "allowed")]
+        stage = choose_menu(tuple(name for name, _ in stages), "Select field group: ")
+        if stage is None:
+            return None
+        return lambda: stages[stage - 1][1](mode), f"management/{MANAGEMENT_OPTIONS[choice - 1]}/{stages[stage - 1][0]}"
+
+    direction = read_direction()
+    if direction is None:
+        return None
+    choice = choose_frame(CONTROL_OPTIONS if family == 2 else DATA_OPTIONS)
+    if choice is None:
+        return None
+    dest, source = (sta_mac, ap_mac) if direction == 1 else (ap_mac, sta_mac)
+    if family == 2:
+        from Ctrl_frames.ControlFrames import ControlFrames
+        extension = 0
+        if choice == 3:
+            extension_choice = choose_frame(CONTROL_EXTENSION_OPTIONS)
+            if extension_choice is None:
+                return None
+            extension = extension_choice + 1
+        instance = ControlFrames(dest, source, interface, mode, choice, extension)
+        options = CONTROL_OPTIONS
+    else:
+        from Data_frames.DataFrames import DataFrames
+        instance = DataFrames(dest, source, interface, mode, choice, direction == 1)
+        options = DATA_OPTIONS
+    stages = list(instance.fuzzer_state.items())
+    stage = choose_menu(tuple(name for name, _ in stages), "Select field group: ")
+    if stage is None:
+        return None
+    name, state = stages[stage - 1]
+    if family == 2 and choice == 3 and name == "payload":
+        return lambda: state["send_function"](extension), f"control/{options[choice - 1]}/{name}"
+    return lambda: state["send_function"](), f"{'control' if family == 2 else 'data'}/{options[choice - 1]}/{name}"
+
+
+def run_beta_menu(ap_mac, sta_mac, interface, ssid):
+    from scapy.all import sendp
+    try:
+        config = json.loads(Path("src/config.json").read_text(encoding="utf-8"))
+        target_ip = str(IPv4Address(config["STA_info"]["TARGETED_STA_IP_ADDRESS"]))
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"Beta mode needs a saved target IPv4 address: {error}")
+        return 2
+    selected = choose_generator(ap_mac, sta_mac, interface, ssid)
+    if selected is None:
+        return 2
+    generator, frame_name = selected
+    batch_size = ask_positive_int("Frames per discovery batch", 4, 32)
+    max_frames = ask_positive_int("Maximum discovery frames", 200, 2000)
+    port = ask_positive_int("Heartbeat server port", 8765, 65535)
+    heartbeat = HeartbeatServer(target_ip, port)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    events = EventLog(Path("Logs") / f"beta-{stamp}-{secrets.token_hex(3)}.jsonl")
+    events.write("session", ap_mac=ap_mac, sta_mac=sta_mac, target_ip=target_ip,
+                 interface=interface, frame_name=frame_name, batch_size=batch_size)
+    try:
+        heartbeat.start()
+        route = json.loads(subprocess.check_output(
+            ["ip", "-j", "-4", "route", "get", target_ip], text=True,
+        ))[0]
+        local_ip = route.get("prefsrc") or route["src"]
+        print(f"Open http://{local_ip}:{port}/ on the target device and keep that page visible.")
+        print("Waiting up to 30 seconds for three heartbeats before sending any frames...")
+        result = BetaRunner(heartbeat, sendp, generator, interface, events,
+                            batch_size=batch_size, max_frames=max_frames).run()
+        events.write("session_result", **result)
+        print(f"Beta result: {result['status']}. Event log: {events.path}")
+        return 0 if result["status"] != "baseline_failed" else 2
+    except (OSError, ValueError, RuntimeError, KeyError, IndexError, subprocess.CalledProcessError) as error:
+        events.write("error", detail=str(error))
+        print(f"Beta run stopped: {error}. Event log: {events.path}")
+        return 2
+    except KeyboardInterrupt:
+        events.write("interrupted")
+        print(f"Beta run stopped. Event log: {events.path}")
+        return 130
+    finally:
+        heartbeat.stop()
+        events.close()

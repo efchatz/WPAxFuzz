@@ -138,7 +138,7 @@ class MenuTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     numeric_prompts = (
-        ((), 5),
+        ((), 6),
         (("1", "standard"), 8),
         (("1", "random", "1"), 2),
         (("1", "random", "3"), 2),
@@ -150,6 +150,13 @@ class MenuTests(unittest.TestCase):
         (("4", "standard"), 2),
         (("4", "standard", "1"), 16),
     )
+
+    def test_beta_menu_uses_saved_target_without_old_monitors(self):
+        with patch("builtins.input", return_value="6"), patch("beta_fuzzer.run_beta_menu", return_value=0) as beta:
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(fuzz.main([]), 0)
+        beta.assert_called_once_with(CONFIG.targeted_AP, CONFIG.targeted_STA,
+                                     CONFIG.att_interface, CONFIG.real_ap_ssid)
 
     def test_invalid_menu_inputs_return_status_two(self):
         for prefix, last_choice in self.numeric_prompts:

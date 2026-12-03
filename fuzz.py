@@ -228,6 +228,9 @@ def main(argv=None):
     elif choice == 5:
         clear_screen()
         subprocess.call(['sudo python3 mage.py'], shell=True)
+    elif choice == 6:
+        from beta_fuzzer import run_beta_menu
+        return run_beta_menu(targeted_AP, targeted_STA, att_interface, real_ap_ssid)
 
 
 if __name__ == "__main__":

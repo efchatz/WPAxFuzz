@@ -30,6 +30,12 @@ The default container command rescans and asks you to choose the AP, channel, an
 
 The aliveness monitor uses ICMP echo replies. If the target does not answer ping, it cannot establish whether a missing reply means firewall filtering or lost connectivity. For a Windows target that you control, allow ICMPv4 echo requests from the Kali VM's IP on the appropriate firewall profile. A target running on the VM host can also produce misleading connectivity results; use a separate physical target for disruption measurements.
 
+## Heartbeat replay beta
+
+Start the saved configuration with `docker compose run --rm wpaxfuzz python3 fuzz.py`, then choose **Causal fuzzing with heartbeat (BETA)**. Choose a frame family, subtype, and field group. The beta menu prints a local URL; open it in the target STA's browser and keep the page visible. No frames are sent until three heartbeats establish a baseline. The target must have the IPv4 address saved by setup, and the target must be able to reach Kali's LAN address on the selected port.
+
+Beta sends bounded batches and records each completed send, including the frame bytes and monotonic timestamp, in `Logs/beta-*.jsonl`. After three missed health observations it stops discovery sends, saves a timed candidate set, waits for recovery, replays the full set, then tries smaller groups and repeats any reduced candidate twice. A result of `reproduced_single_frame` means that one frame repeatedly coincided with heartbeat loss; it does not prove a Wi-Fi disassociation or that the frame was accepted by the STA. If the heartbeat does not recover or the full set does not reproduce, the log keeps the candidates with an inconclusive result. Browser background throttling and application failure can interrupt heartbeats without a Wi-Fi disconnect.
+
 The Compose services use the host network namespace and grant `NET_ADMIN` and `NET_RAW` so Scapy and wireless utilities can access the host interface. Run them only on a host and network you control. Both services mount the local configuration for writing so runtime discovery can update it. `Logs/` is mounted for persistent output. The image does not include either directory's contents.
 
 If the interface cannot be accessed with these capabilities, check the host's driver and container runtime permissions. Some setups require `--privileged`; use that only when the narrower capabilities have been ruled out.
