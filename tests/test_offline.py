@@ -158,6 +158,26 @@ class MenuTests(unittest.TestCase):
         beta.assert_called_once_with(CONFIG.targeted_AP, CONFIG.targeted_STA,
                                      CONFIG.att_interface, CONFIG.real_ap_ssid)
 
+    def test_saved_target_menu_is_first_when_interactive(self):
+        with patch("sys.stdin.isatty", return_value=True), patch("builtins.input", side_effect=("1", "6")), patch(
+            "beta_fuzzer.run_beta_menu", return_value=0,
+        ) as beta:
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(fuzz.main([]), 0)
+        self.assertLess(output.getvalue().index("Saved target:"), output.getvalue().index("Fuzz Management Frames"))
+        beta.assert_called_once()
+
+    def test_heartbeat_setup_routes_each_frame_family_to_heartbeat_runner(self):
+        saved = {"MONITOR_info": {"MODE": "heartbeat_beta"}}
+        for choice, family in (("1", 1), ("3", 2), ("4", 3)):
+            with self.subTest(choice=choice), patch("builtins.input", return_value=choice), patch(
+                "pathlib.Path.read_text", return_value=json.dumps(saved),
+            ), patch("beta_fuzzer.run_beta_menu", return_value=0) as beta:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(fuzz.main([]), 0)
+            beta.assert_called_once_with(CONFIG.targeted_AP, CONFIG.targeted_STA,
+                                         CONFIG.att_interface, CONFIG.real_ap_ssid, family=family)
+
     def test_invalid_menu_inputs_return_status_two(self):
         for prefix, last_choice in self.numeric_prompts:
             cases = (

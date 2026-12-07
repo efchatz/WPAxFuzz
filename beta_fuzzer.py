@@ -310,8 +310,9 @@ def local_ipv4_for_target(target_ip):
     return route.get("prefsrc") or route["src"]
 
 
-def choose_generators(ap_mac, sta_mac, interface, ssid):
-    family = choose_menu(("Management", "Control", "Data"), "Select frame family: ")
+def choose_generators(ap_mac, sta_mac, interface, ssid, family=None):
+    if family is None:
+        family = choose_menu(("Management", "Control", "Data"), "Select frame family: ")
     if family is None:
         return None
     mode = read_mode()
@@ -397,7 +398,7 @@ def choose_generators(ap_mac, sta_mac, interface, ssid):
     return stages
 
 
-def run_beta_menu(ap_mac, sta_mac, interface, ssid):
+def run_beta_menu(ap_mac, sta_mac, interface, ssid, family=None):
     from scapy.all import sendp
     try:
         config = json.loads(Path("src/config.json").read_text(encoding="utf-8"))
@@ -412,19 +413,6 @@ def run_beta_menu(ap_mac, sta_mac, interface, ssid):
             return 2
         config = json.loads(Path("src/config.json").read_text(encoding="utf-8"))
         monitor = config.get("MONITOR_info", {})
-    else:
-        print("Saved beta target:")
-        print(f"  AP: {config['AP_info']['AP_SSID']}  {config['AP_info']['AP_MAC_ADDRESS']}  channel {config['AP_info']['AP_CHANNEL']}")
-        print(f"  STA: {config['STA_info']['TARGETED_STA_MAC_ADDRESS']}  IP {config['STA_info']['TARGETED_STA_IP_ADDRESS']}")
-        selection = choose_menu(("Use this target", "Run the setup wizard for a different target"), "Select target: ")
-        if selection is None:
-            return 2
-        if selection == 2:
-            from setup import main as setup_main
-            if setup_main([]):
-                return 2
-            config = json.loads(Path("src/config.json").read_text(encoding="utf-8"))
-            monitor = config.get("MONITOR_info", {})
     if monitor.get("MODE") != "heartbeat_beta":
         print("The setup wizard did not configure a heartbeat. Beta mode cannot start.")
         return 2
@@ -442,7 +430,7 @@ def run_beta_menu(ap_mac, sta_mac, interface, ssid):
         print(f"Invalid saved beta target: {error}. Run setup again.")
         return 2
     print(f"Beta target confirmed: AP {ssid} {ap_mac}; STA {sta_mac} at {target_ip}.")
-    groups = choose_generators(ap_mac, sta_mac, interface, ssid)
+    groups = choose_generators(ap_mac, sta_mac, interface, ssid, family=family)
     if not groups:
         return 2
     print("Beta will test these field groups in order:")

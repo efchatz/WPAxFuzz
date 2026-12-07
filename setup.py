@@ -58,7 +58,7 @@ def configure_heartbeat(target_ip):
         while True:
             input("After the heartbeat page is open on the STA, press Enter to verify it: ")
             if server.baseline(timeout=20):
-                print("Heartbeat verified. Keep the page open; it will reconnect when beta mode starts.")
+                print("Heartbeat verified. Keep the page open; it will reconnect when fuzzing starts.")
                 return {"MODE": "heartbeat_beta", "PORT": port, "TOKEN": server.token}
             print("No steady heartbeat arrived from the selected STA IP.")
             if ask("Retry heartbeat verification? (Y/n)", "Y").lower() != "y":
@@ -230,7 +230,7 @@ def main(argv=None):
             return 2
         print(f"Could not set {iface} to channel {channel}: {result.stderr.strip()}. Manual values will be saved.")
     print(f"Selected target: AP {ssid} {ap_mac} channel {channel}; STA {sta_mac} IP {target_ip}.")
-    if ask("Configure heartbeat replay beta monitoring for this target? (y/N)", "N").lower() == "y":
+    if ask("Configure heartbeat monitoring for this target? (Y/n)", "Y").lower() == "y":
         monitoring = configure_heartbeat(target_ip)
         if monitoring is None:
             print("Heartbeat setup was not verified. No target configuration was saved.")

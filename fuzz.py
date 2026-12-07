@@ -30,6 +30,30 @@ def main(argv=None):
         print("Configuration is valid.")
         return 0
 
+    if not args.discover and config is not None and all(config) and sys.stdin.isatty():
+        from cli_menu import choose_menu
+        import json
+        from pathlib import Path
+
+        try:
+            saved = json.loads(Path("src/config.json").read_text(encoding="utf-8"))
+            ap = saved["AP_info"]
+            sta = saved["STA_info"]
+            print("Saved target:")
+            print(f"  AP: {ap['AP_SSID']}  {ap['AP_MAC_ADDRESS']}  channel {ap.get('AP_CHANNEL', '?')}")
+            print(f"  STA: {sta['TARGETED_STA_MAC_ADDRESS']}  IP {sta.get('TARGETED_STA_IP_ADDRESS', 'unknown')}")
+        except (OSError, ValueError, KeyError, TypeError):
+            print("Saved target details are incomplete; run the setup wizard.")
+            args.discover = True
+        else:
+            selection = choose_menu(
+                ("Use this target", "Run the setup wizard for a different target"),
+                "Select target: ",
+            )
+            if selection is None:
+                return 2
+            args.discover = selection == 2
+
     if args.discover or config is None or any(not value for value in config):
         if not sys.stdin.isatty():
             print("Interactive discovery requires a terminal.", file=sys.stderr)
@@ -85,6 +109,17 @@ def main(argv=None):
     choice = choose_menu(MAIN_OPTIONS, 'Enter a choice: ')
     if choice is None:
         return 2
+    if choice in (1, 3, 4):
+        import json
+        from pathlib import Path
+        try:
+            monitor = json.loads(Path("src/config.json").read_text(encoding="utf-8")).get("MONITOR_info", {})
+        except (OSError, ValueError, TypeError):
+            monitor = {}
+        if monitor.get("MODE") == "heartbeat_beta":
+            from beta_fuzzer import run_beta_menu
+            return run_beta_menu(targeted_AP, targeted_STA, att_interface, real_ap_ssid,
+                                 family={1: 1, 3: 2, 4: 3}[choice])
     if choice == 1:
         show_banner(ascii_art.mngmt_frames)
         mode = read_mode()
