@@ -1,4 +1,19 @@
+from cli_input import MenuBack, MenuQuit
+
+
 def main(argv=None):
+    skip_target = False
+    while True:
+        try:
+            return _main_once(argv, skip_target=skip_target)
+        except MenuQuit:
+            return 0
+        except MenuBack as back:
+            skip_target = not back.to_target
+            argv = []
+
+
+def _main_once(argv=None, *, skip_target=False):
     import argparse
     import sys
 
@@ -30,7 +45,7 @@ def main(argv=None):
         print("Configuration is valid.")
         return 0
 
-    if not args.discover and config is not None and all(config) and sys.stdin.isatty():
+    if not skip_target and not args.discover and config is not None and all(config) and sys.stdin.isatty():
         from cli_menu import choose_menu
         from terminal_ui import screen, details, note
         import json
@@ -40,7 +55,7 @@ def main(argv=None):
             saved = json.loads(Path("src/config.json").read_text(encoding="utf-8"))
             ap = saved["AP_info"]
             sta = saved["STA_info"]
-            screen("Target selection", "Confirm the device and network before a test.")
+            screen("Target selection", "Confirm the device and network before a test.", hero=True)
             details("Saved target:", (
                 ("Network", f"{ap['AP_SSID']}  •  channel {ap.get('AP_CHANNEL', '?')}"),
                 ("AP", ap["AP_MAC_ADDRESS"]),
@@ -52,10 +67,13 @@ def main(argv=None):
             note("Saved target details are incomplete; opening the setup wizard.", "warning")
             args.discover = True
         else:
-            selection = choose_menu(
-                ("Use this target", "Run the setup wizard for a different target"),
-                "Select target: ",
-            )
+            try:
+                selection = choose_menu(
+                    ("Use this target", "Run the setup wizard for a different target"),
+                    "Select target: ", back=False,
+                )
+            except MenuBack:
+                return 0
             if selection is None:
                 return 2
             args.discover = selection == 2
@@ -83,6 +101,7 @@ def main(argv=None):
         DATA_OPTIONS,
         MAIN_OPTIONS,
         MANAGEMENT_OPTIONS,
+        choose_frame_settings,
         choose_frame,
         choose_menu,
         clear_screen,
@@ -124,7 +143,10 @@ def main(argv=None):
     details("Active target", (("Network", real_ap_ssid), ("AP", targeted_AP),
                               ("Station", targeted_STA), ("Interface", att_interface),
                               ("Monitor", monitor_label)))
-    choice = choose_menu(MAIN_OPTIONS, 'Test number: ', heading="Test family")
+    try:
+        choice = choose_menu(MAIN_OPTIONS, 'Test number: ', heading="Test family")
+    except MenuBack:
+        raise MenuBack(to_target=True)
     if choice is None:
         return 2
     if choice in (1, 3, 4):
@@ -134,26 +156,18 @@ def main(argv=None):
                                  family={1: 1, 3: 2, 4: 3}[choice])
     if choice == 1:
         show_banner(ascii_art.mngmt_frames)
-        mode = read_mode()
-        if mode is None:
-            return 2
-        show_banner(ascii_art.mngmt_frames)
-        choice2 = choose_frame(MANAGEMENT_OPTIONS)
-        if choice2 is None:
-            return 2
-
-        direction = 1
-        direction_banners = {
-            1: ascii_art.beacon,
-            3: ascii_art.probe_resp,
-            5: ascii_art.asso_resp,
-            7: ascii_art.reasso_resp,
-        }
-        if mode == 'random' and choice2 in direction_banners:
-            show_banner(direction_banners[choice2], include_wifi=True)
-            direction = read_direction()
-            if direction is None:
+        while True:
+            mode = read_mode()
+            if mode is None:
                 return 2
+            try:
+                selected = choose_frame_settings(1, mode)
+            except MenuBack:
+                continue
+            if selected is None:
+                return 2
+            choice2, direction, _ = selected
+            break
 
         # Validate the frame choice before starting background monitors.
         Aliveness = AllvCheck(targeted_STA, 'fuzzing')
@@ -210,25 +224,18 @@ def main(argv=None):
         subprocess.call(['sudo python3 dos-sae.py'], shell=True)
     elif choice == 3:
         show_banner(ascii_art.control_frames)
-        mode = read_mode()
-        if mode is None:
-            return 2
-        show_banner(ascii_art.control_frames)
-        direction = read_direction()
-        if direction is None:
-            return 2
-        show_banner(ascii_art.control_frames)
-        choice2 = choose_frame(CONTROL_OPTIONS)
-        if choice2 is None:
-            return 2
-        if choice2 == 3:
-            show_banner(ascii_art.control_frames)
-            choice3 = choose_frame(CONTROL_EXTENSION_OPTIONS)
-            if choice3 is None:
+        while True:
+            mode = read_mode()
+            if mode is None:
                 return 2
-            frame_extension = choice3 + 1
-        else:
-            frame_extension = 0
+            try:
+                selected = choose_frame_settings(2, mode)
+            except MenuBack:
+                continue
+            if selected is None:
+                return 2
+            choice2, direction, frame_extension = selected
+            break
 
         Aliveness = AllvCheck(targeted_STA, 'fuzzing')
         Aliveness.start()
@@ -246,17 +253,18 @@ def main(argv=None):
         print(fuzz_ctrl.fuzz_ctrl_frames())
     elif choice == 4:
         show_banner(ascii_art.data_frames)
-        mode = read_mode()
-        if mode is None:
-            return 2
-        show_banner(ascii_art.data_frames)
-        direction = read_direction()
-        if direction is None:
-            return 2
-        show_banner(ascii_art.data_frames)
-        choice2 = choose_frame(DATA_OPTIONS)
-        if choice2 is None:
-            return 2
+        while True:
+            mode = read_mode()
+            if mode is None:
+                return 2
+            try:
+                selected = choose_frame_settings(3, mode)
+            except MenuBack:
+                continue
+            if selected is None:
+                return 2
+            choice2, direction, _ = selected
+            break
 
         Aliveness = AllvCheck(targeted_STA, 'fuzzing')
         Aliveness.start()
@@ -275,9 +283,6 @@ def main(argv=None):
     elif choice == 5:
         clear_screen()
         subprocess.call(['sudo python3 mage.py'], shell=True)
-    elif choice == 6:
-        from beta_fuzzer import run_beta_menu
-        return run_beta_menu(targeted_AP, targeted_STA, att_interface, real_ap_ssid)
 
 
 if __name__ == "__main__":

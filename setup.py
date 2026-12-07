@@ -81,7 +81,7 @@ def main(argv=None):
         "--channels", help="optional comma-separated channels to scan",
     )
     args = parser.parse_args(argv)
-    screen("Target setup", "Discover an AP, select its station, then configure monitoring.")
+    screen("Target setup", "Discover an AP, select its station, then configure monitoring.", hero=True)
     if args.seconds < 1 or args.seconds > 300:
         parser.error("--seconds must be between 1 and 300")
     try:

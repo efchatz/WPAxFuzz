@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 from urllib.request import urlopen
 
 import beta_fuzzer
+from cli_input import MenuBack
 
 
 class HeartbeatStub:
@@ -60,6 +61,10 @@ class BetaFuzzerTests(unittest.TestCase):
             self.assertEqual(beta_fuzzer.ask_positive_int("Total frames per batch", None, 32), 7)
         self.assertEqual(prompt.call_count, 2)
 
+    def test_back_from_total_frames_returns_to_batch_size(self):
+        with patch("builtins.input", side_effect=("4", "b", "8", "200")):
+            self.assertEqual(beta_fuzzer.choose_run_size(3), (8, 200))
+
     def test_failed_heartbeat_baseline_sends_no_frames(self):
         with tempfile.TemporaryDirectory() as directory:
             events = beta_fuzzer.EventLog(Path(directory) / "events.jsonl")
@@ -96,10 +101,10 @@ class BetaFuzzerTests(unittest.TestCase):
 
     def test_beta_generator_uses_existing_frame_families(self):
         for family in (1, 2, 3):
-            with self.subTest(family=family), patch.object(beta_fuzzer, "choose_menu", return_value=family) as menus, patch.object(
-                beta_fuzzer, "choose_frame", return_value=1
-            ), patch.object(beta_fuzzer, "read_mode", return_value="standard"), patch.object(
-                beta_fuzzer, "read_direction", return_value=1
+            with self.subTest(family=family), patch.object(beta_fuzzer, "choose_menu", return_value=family) as menus, patch(
+                "cli_menu.choose_frame", return_value=1
+            ), patch.object(beta_fuzzer, "read_mode", return_value="standard"), patch(
+                "cli_menu.read_direction", return_value=1
             ):
                 groups = beta_fuzzer.choose_generators(
                     "aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02", "wlan0", "TestNet",
@@ -111,9 +116,9 @@ class BetaFuzzerTests(unittest.TestCase):
                 menus.assert_called_once()
 
     def test_authentication_standard_includes_allowed_values(self):
-        with patch.object(beta_fuzzer, "choose_menu", return_value=1), patch.object(
-            beta_fuzzer, "choose_frame", return_value=8,
-        ), patch.object(beta_fuzzer, "read_mode", return_value="standard"):
+        with patch.object(beta_fuzzer, "choose_menu", return_value=1), patch(
+            "cli_menu.choose_frame", return_value=8,
+            ), patch.object(beta_fuzzer, "read_mode", return_value="standard"):
             groups = beta_fuzzer.choose_generators(
                 "aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02", "wlan0", "TestNet",
             )
@@ -121,6 +126,16 @@ class BetaFuzzerTests(unittest.TestCase):
         for label, generator in groups:
             with self.subTest(field_group=label):
                 self.assertTrue(bytes(generator()))
+
+    def test_back_from_frame_subtype_returns_to_mutation_mode(self):
+        with patch.object(beta_fuzzer, "read_mode", side_effect=("standard", "random")) as mode, patch(
+            "cli_menu.choose_frame", side_effect=(MenuBack(), 2),
+        ):
+            groups = beta_fuzzer.choose_generators(
+                "aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02", "wlan0", "TestNet", family=1,
+            )
+        self.assertEqual(mode.call_count, 2)
+        self.assertIn("Probe request", groups[0][0])
 
     def test_only_completed_sends_are_recorded(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -13,10 +13,10 @@ import threading
 from time import monotonic, monotonic_ns, sleep
 from urllib.parse import parse_qs, urlsplit
 
-from cli_input import read_mode
+from cli_input import MenuBack, MenuQuit, read_mode
 from cli_menu import (
     CONTROL_EXTENSION_OPTIONS, CONTROL_OPTIONS, DATA_OPTIONS, MANAGEMENT_OPTIONS,
-    choose_frame, choose_menu, read_direction,
+    choose_frame, choose_menu, read_direction, choose_frame_settings,
 )
 from terminal_ui import screen, section, details, note, progress
 
@@ -301,6 +301,10 @@ def ask_positive_int(prompt, default, maximum, *, minimum=1):
     while True:
         hint = f"{minimum}–{maximum}" if default is None else f"Enter = {default}; {minimum}–{maximum}"
         raw = input(f"{prompt} ({hint}): ").strip()
+        if raw.lower() in ("b", "back"):
+            raise MenuBack()
+        if raw.lower() in ("q", "quit"):
+            raise MenuQuit()
         if not raw and default is not None:
             raw = str(default)
         if raw.isdigit() and minimum <= int(raw) <= maximum:
@@ -320,9 +324,18 @@ def choose_generators(ap_mac, sta_mac, interface, ssid, family=None):
         family = choose_menu(("Management", "Control", "Data"), "Select frame family: ")
     if family is None:
         return None
-    mode = read_mode()
-    if mode is None:
-        return None
+    while True:
+        mode = read_mode()
+        if mode is None:
+            return None
+        try:
+            settings = choose_frame_settings(family, mode)
+        except MenuBack:
+            continue
+        if settings is None:
+            return None
+        choice, direction, extension = settings
+        break
     if family == 1:
         from Mngmt_frames.Beacon import Beacon
         from Mngmt_frames.Probe_request import ProbeReq
@@ -333,12 +346,6 @@ def choose_generators(ap_mac, sta_mac, interface, ssid, family=None):
         from Mngmt_frames.ReassoResp import ReassoResp
         from Mngmt_frames.Authentication import Authentication
 
-        choice = choose_frame(MANAGEMENT_OPTIONS)
-        if choice is None:
-            return None
-        direction = read_direction() if choice in (1, 3, 5, 7) and mode == "random" else 1
-        if direction is None:
-            return None
         classes = (Beacon, ProbeReq, Proberesp, AssoReq, AssoResp, ReassoReq, ReassoResp, Authentication)
         cls = classes[choice - 1]
         if choice in (1, 3):
@@ -370,21 +377,9 @@ def choose_generators(ap_mac, sta_mac, interface, ssid, family=None):
             stages.append((f"{prefix}/allowed values", allowed_frame))
         return stages
 
-    direction = read_direction()
-    if direction is None:
-        return None
-    choice = choose_frame(CONTROL_OPTIONS if family == 2 else DATA_OPTIONS)
-    if choice is None:
-        return None
     dest, source = (sta_mac, ap_mac) if direction == 1 else (ap_mac, sta_mac)
     if family == 2:
         from Ctrl_frames.ControlFrames import ControlFrames
-        extension = 0
-        if choice == 3:
-            extension_choice = choose_frame(CONTROL_EXTENSION_OPTIONS)
-            if extension_choice is None:
-                return None
-            extension = extension_choice + 1
         instance = ControlFrames(dest, source, interface, mode, choice, extension)
         options = CONTROL_OPTIONS
     else:
@@ -401,6 +396,19 @@ def choose_generators(ap_mac, sta_mac, interface, ssid, family=None):
             generator = lambda fn=function: fn()
         stages.append((f"{prefix}/{name}", generator))
     return stages
+
+
+def choose_run_size(group_count):
+    while True:
+        batch_size = ask_positive_int("Total frames per batch", None, 32)
+        try:
+            max_frames = ask_positive_int(
+                "Maximum discovery frames across all groups", 200, 2000,
+                minimum=group_count,
+            )
+        except MenuBack:
+            continue
+        return batch_size, max_frames
 
 
 def run_beta_menu(ap_mac, sta_mac, interface, ssid, family=None):
@@ -438,16 +446,20 @@ def run_beta_menu(ap_mac, sta_mac, interface, ssid, family=None):
     details("Target and monitor", (("Network", ssid), ("AP", ap_mac), ("Station", sta_mac),
                                    ("Station IP", target_ip), ("Interface", interface),
                                    ("Heartbeat port", str(port))))
-    groups = choose_generators(ap_mac, sta_mac, interface, ssid, family=family)
-    if not groups:
-        return 2
-    section("Field groups", "The selected frame subtype will be tested across all fields.")
-    for index, (name, _) in enumerate(groups, 1):
-        print(f"  {index}. {name}")
-    note("Small batches make a detected heartbeat loss easier to trace to its frames.")
-    section("Run size", "Choose how many distinct frames to send before each heartbeat check.")
-    batch_size = ask_positive_int("Total frames per batch", None, 32)
-    max_frames = ask_positive_int("Maximum discovery frames across all groups", 200, 2000, minimum=len(groups))
+    while True:
+        groups = choose_generators(ap_mac, sta_mac, interface, ssid, family=family)
+        if not groups:
+            return 2
+        section("Field groups", "The selected frame subtype will be tested across all fields.")
+        for index, (name, _) in enumerate(groups, 1):
+            print(f"  {index}. {name}")
+        note("Small batches make a detected heartbeat loss easier to trace to its frames.")
+        section("Run size", "Choose how many distinct frames to send before each heartbeat check.")
+        try:
+            batch_size, max_frames = choose_run_size(len(groups))
+        except MenuBack:
+            continue
+        break
     per_group, remainder = divmod(max_frames, len(groups))
     budgets = [per_group + (index < remainder) for index in range(len(groups))]
     heartbeat = HeartbeatServer(target_ip, port, token)

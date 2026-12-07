@@ -3,7 +3,7 @@
 import os
 import sys
 
-from cli_input import read_menu_choice
+from cli_input import MenuBack, read_menu_choice
 from terminal_ui import screen, section, options as render_options, note
 
 
@@ -13,7 +13,6 @@ MAIN_OPTIONS = (
     'Control frames',
     'Data frames (beta)',
     'DoS replay module (advanced)',
-    'Heartbeat session: choose any frame family',
 )
 
 MANAGEMENT_OPTIONS = (
@@ -100,11 +99,11 @@ def show_starting(banner):
     note("Press Ctrl+C to stop the run safely.")
 
 
-def choose_menu(options, prompt, *, heading=None):
+def choose_menu(options, prompt, *, heading=None, back=True):
     if heading is not None:
         section(heading)
-    render_options(options)
-    return read_menu_choice(prompt, len(options))
+    render_options(options, back=back)
+    return read_menu_choice(prompt, len(options), allow_back=back)
 
 
 def choose_frame(options):
@@ -115,3 +114,44 @@ def choose_frame(options):
 
 def read_direction():
     return choose_menu(DIRECTION_OPTIONS, "Direction number: ", heading="Frame direction")
+
+
+def choose_frame_settings(family, mode):
+    """Select a subtype and direction, with Back moving up one menu level."""
+    if family == 1:
+        while True:
+            choice = choose_frame(MANAGEMENT_OPTIONS)
+            if choice is None:
+                return None
+            if choice in (1, 3, 5, 7) and mode == "random":
+                try:
+                    direction = read_direction()
+                except MenuBack:
+                    continue
+                if direction is None:
+                    return None
+            else:
+                direction = 1
+            return choice, direction, 0
+
+    while True:
+        direction = read_direction()
+        if direction is None:
+            return None
+        while True:
+            try:
+                choice = choose_frame(CONTROL_OPTIONS if family == 2 else DATA_OPTIONS)
+            except MenuBack:
+                break
+            if choice is None:
+                return None
+            extension = 0
+            if family == 2 and choice == 3:
+                try:
+                    extension_choice = choose_frame(CONTROL_EXTENSION_OPTIONS)
+                except MenuBack:
+                    continue
+                if extension_choice is None:
+                    return None
+                extension = extension_choice + 1
+            return choice, direction, extension

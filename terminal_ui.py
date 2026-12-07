@@ -6,6 +6,16 @@ import sys
 import textwrap
 
 
+ART = (
+    "██╗    ██╗██████╗  █████╗  ██╗  ██╗",
+    "██║    ██║██╔══██╗██╔══██╗ ╚██╗██╔╝",
+    "██║ █╗ ██║██████╔╝███████║  ╚███╔╝ ",
+    "██║███╗██║██╔═══╝ ██╔══██║  ██╔██╗ ",
+    "╚███╔███╔╝██║     ██║  ██║ ██╔╝ ██╗",
+    " ╚══╝╚══╝ ╚═╝     ╚═╝  ╚═╝ ╚═╝  ╚═╝",
+)
+
+
 def _width():
     return max(48, min(78, shutil.get_terminal_size((72, 24)).columns - 2))
 
@@ -25,8 +35,16 @@ def rule(label=""):
         print(_color("36", "─" * width))
 
 
-def screen(title, subtitle=""):
+def screen(title, subtitle="", *, hero=False):
     print()
+    if hero:
+        if _width() >= 60:
+            for line in ART:
+                print(_color("1;36", f"  {line}"))
+            print(_color("1;35", "         F U Z Z   /   8 0 2 . 1 1"))
+        else:
+            print(_color("1;36", "  WPAxFuzz  /  802.11 FRAME LAB"))
+        print()
     rule("WPAxFuzz")
     print(_color("1;37", f"  {title}"))
     if subtitle:
@@ -54,7 +72,7 @@ def options(items, *, back=True):
         print(f"  {_color('1;36', f'{index:>2}.')} {lines[0]}")
         for line in lines[1:]:
             print(f"      {line}")
-    print(_color("2", "  Enter a number, or q to cancel." if back else "  Enter the number of your choice."))
+    print(_color("2", "  Number = select   b = back   q = quit" if back else "  Number = select   q = quit"))
 
 
 def note(message, tone="info"):

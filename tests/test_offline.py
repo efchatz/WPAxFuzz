@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import fuzz
-from cli_input import read_menu_choice, read_mode
+from cli_input import MenuQuit, read_menu_choice, read_mode
 from cli_menu import choose_frame, clear_screen
 from Connection_monitors.AlivenessCheck import AllvCheck
 from fuzzer_init import ConfigError, FuzzerConfig, load_config
@@ -142,7 +142,7 @@ class MenuTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     numeric_prompts = (
-        ((), 6),
+        ((), 5),
         (("1", "standard"), 8),
         (("1", "random", "1"), 2),
         (("1", "random", "3"), 2),
@@ -155,21 +155,39 @@ class MenuTests(unittest.TestCase):
         (("4", "standard", "1"), 16),
     )
 
-    def test_beta_menu_uses_saved_target_without_old_monitors(self):
-        with patch("builtins.input", return_value="6"), patch("beta_fuzzer.run_beta_menu", return_value=0) as beta:
-            with contextlib.redirect_stdout(io.StringIO()):
+    def test_main_menu_has_no_duplicate_heartbeat_option(self):
+        with patch("builtins.input", side_effect=("6", "q")):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(fuzz.main([]), 0)
-        beta.assert_called_once_with(CONFIG.targeted_AP, CONFIG.targeted_STA,
-                                     CONFIG.att_interface, CONFIG.real_ap_ssid)
+        self.assertIn("No such choice", output.getvalue())
+        self.assertNotIn("Heartbeat session: choose any frame family", output.getvalue())
 
     def test_saved_target_menu_is_first_when_interactive(self):
-        with patch("sys.stdin.isatty", return_value=True), patch("builtins.input", side_effect=("1", "6")), patch(
-            "beta_fuzzer.run_beta_menu", return_value=0,
-        ) as beta:
+        with patch("sys.stdin.isatty", return_value=True), patch("builtins.input", side_effect=("1", "q")):
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(fuzz.main([]), 0)
         self.assertLess(output.getvalue().index("Saved target:"), output.getvalue().index("Management frames"))
-        beta.assert_called_once()
+
+    def test_back_from_mode_returns_to_test_menu(self):
+        with patch("builtins.input", side_effect=("1", "b", "q")):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(fuzz.main([]), 0)
+        self.assertEqual(output.getvalue().count("Test family"), 2)
+
+    def test_back_from_frame_subtype_returns_to_mutation_mode(self):
+        with patch("builtins.input", side_effect=("1", "1", "b", "2", "q")):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(fuzz.main([]), 0)
+        self.assertEqual(output.getvalue().count("Mutation mode"), 2)
+
+    def test_back_from_test_menu_returns_to_target_selection(self):
+        with patch("sys.stdin.isatty", return_value=True), patch("terminal_ui._width", return_value=72), patch(
+            "builtins.input", side_effect=("1", "b", "q"),
+        ):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(fuzz.main([]), 0)
+        self.assertEqual(output.getvalue().count("Saved target:"), 2)
+        self.assertIn("F U Z Z", output.getvalue())
 
     def test_heartbeat_setup_routes_each_frame_family_to_heartbeat_runner(self):
         saved = {"MONITOR_info": {"MODE": "heartbeat_beta"}}
@@ -182,7 +200,7 @@ class MenuTests(unittest.TestCase):
             beta.assert_called_once_with(CONFIG.targeted_AP, CONFIG.targeted_STA,
                                          CONFIG.att_interface, CONFIG.real_ap_ssid, family=family)
 
-    def test_invalid_menu_inputs_return_status_two(self):
+    def test_invalid_menu_inputs_explain_the_error_before_quit(self):
         for prefix, last_choice in self.numeric_prompts:
             cases = (
                 ("bad", "Only integer inputs accepted"),
@@ -193,7 +211,7 @@ class MenuTests(unittest.TestCase):
                 inputs = (*prefix, response, "q")
                 with self.subTest(inputs=inputs), patch("builtins.input", side_effect=inputs):
                     with contextlib.redirect_stdout(io.StringIO()) as output:
-                        self.assertEqual(fuzz.main([]), 2)
+                        self.assertEqual(fuzz.main([]), 0)
                     self.assertIn(diagnostic, output.getvalue())
 
     def test_keyboard_interrupt_propagates_from_all_prompts(self):
@@ -216,14 +234,21 @@ class MenuTests(unittest.TestCase):
                 self.assertEqual(read_menu_choice("Pick: ", 3), 2)
         self.assertIn("No such choice", output.getvalue())
 
+    def test_root_menu_does_not_offer_back_without_a_previous_screen(self):
+        with patch("builtins.input", side_effect=("b", "q")):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                with self.assertRaises(MenuQuit):
+                    read_menu_choice("Pick: ", 2, allow_back=False)
+        self.assertIn("no previous menu", output.getvalue())
 
-    def test_mode_errors_return_status_two_before_starting_monitors(self):
+
+    def test_mode_errors_are_shown_before_quitting(self):
         for menu in ("1", "3", "4"):
             for response in ("unsupported",):
                 with self.subTest(menu=menu, response=response):
                     with patch("builtins.input", side_effect=(menu, response, "q")):
                         with contextlib.redirect_stdout(io.StringIO()) as output:
-                            self.assertEqual(fuzz.main([]), 2)
+                            self.assertEqual(fuzz.main([]), 0)
                     self.assertIn("No such mode", output.getvalue())
 
     def test_modes_are_case_insensitive_and_ignore_surrounding_whitespace(self):
@@ -250,7 +275,11 @@ class RenderingTests(unittest.TestCase):
             answers = (response,) if expected is not None else (response, "q")
             with self.subTest(response=response), patch("builtins.input", side_effect=answers):
                 with contextlib.redirect_stdout(io.StringIO()) as output:
-                    self.assertEqual(choose_frame(("First", "Second")), expected)
+                    if expected is None:
+                        with self.assertRaises(MenuQuit):
+                            choose_frame(("First", "Second"))
+                    else:
+                        self.assertEqual(choose_frame(("First", "Second")), expected)
                 self.assertIn("Frame subtype", output.getvalue())
                 self.assertIn("1. First", output.getvalue())
                 self.assertIn("2. Second", output.getvalue())
