@@ -214,12 +214,15 @@ class BetaRunner:
         print("Waiting for the target heartbeat to recover. Reconnect it or reopen the page if needed.")
         return wait_for_recovery(self.heartbeat, self.events)
 
-    def handle_confirmed_loss(self):
+    def record_observed_loss(self):
         cutoff = self.last_healthy - CANDIDATE_WINDOW_SECONDS
         candidates = [item for item in self.sent if item[0] >= cutoff]
-        self.events.write("loss_confirmed", candidate_ids=[item[1] for item in candidates], field_group=self.field_group)
-        print(f"Heartbeat loss confirmed. Paused after {self.send_id} frames; replaying {len(candidates)} candidates.", flush=True)
-        return self.replay(candidates)
+        candidate_ids = [item[1] for item in candidates]
+        self.events.write("heartbeat_loss_observed", candidate_ids=candidate_ids,
+                          field_group=self.field_group)
+        note(f"Heartbeat loss observed in {self.field_group}. Logged {len(candidates)} recent frame(s); moving on after recovery.", "warning")
+        return {"status": "heartbeat_loss_observed", "candidate_ids": candidate_ids,
+                "frames_sent": self.send_id - self.starting_send_id}
 
     def replay(self, candidates):
         if not self.recover():
@@ -281,7 +284,7 @@ class BetaRunner:
                 self.events.write("stopped_unhealthy", field_group=self.field_group)
                 return {"status": "stopped_unhealthy"}
             if outcome:
-                return self.handle_confirmed_loss()
+                return self.record_observed_loss()
             self.last_healthy = monotonic()
             self.events.write("batch_healthy", sent_count=self.send_id, field_group=self.field_group)
             completed_batches += 1
@@ -295,7 +298,7 @@ class BetaRunner:
         while monotonic() < deadline:
             sleep(max(0, min(CHECK_INTERVAL, deadline - monotonic())))
             if not self.heartbeat.healthy() and confirmed_loss(self.heartbeat, self.events, f"{self.field_group}/washout"):
-                return self.handle_confirmed_loss()
+                return self.record_observed_loss()
         self.events.write("washout_healthy", field_group=self.field_group)
         return {"status": "no_failure", "frames_sent": self.send_id - self.starting_send_id}
 
@@ -419,16 +422,16 @@ def choose_run_size(group_count):
             return batch_size, max_frames, cycles
 
 
-REPRODUCED_STATUSES = {"reproduced_single_frame", "reproduced_sequence"}
-CONTINUE_STATUSES = REPRODUCED_STATUSES | {"no_failure", "not_reproduced"}
+OBSERVED_LOSS_STATUS = "heartbeat_loss_observed"
+CONTINUE_STATUSES = {"no_failure", OBSERVED_LOSS_STATUS}
 
 
 def run_fuzz_cycles(heartbeat, sender, groups, interface, events, *, batch_size, max_frames, cycles):
-    """Run all active field groups once per cycle, retaining confirmed exclusions."""
+    """Run each field group once per cycle, logging losses without replay."""
     excluded = set()
     total_sent = 0
     completed_cycles = 0
-    findings = []
+    observations = []
     for cycle in range(1, cycles + 1):
         events.cycle = None
         active = [(name, generator) for name, generator in groups if name not in excluded]
@@ -451,29 +454,40 @@ def run_fuzz_cycles(heartbeat, sender, groups, interface, events, *, batch_size,
             total_sent = send_id if isinstance(send_id, int) else total_sent + result.get("frames_sent", 0)
             events.write("field_group_result", field_group=name, **result)
             status = result["status"]
-            if status in REPRODUCED_STATUSES:
+            if status == OBSERVED_LOSS_STATUS:
                 excluded.add(name)
-                findings.append({"cycle": cycle, "field_group": name, **result})
+                observations.append({"cycle": cycle, "field_group": name, **result})
                 events.write("field_group_excluded", field_group=name, reason=status,
                              starting_next_cycle=cycle + 1)
-                note(f"Reproduced heartbeat loss in {name}; it will be skipped in later cycles.", "warning")
-            elif status == "not_reproduced":
-                note(f"Heartbeat loss in {name} did not reproduce. The group remains active.", "warning")
+                note(f"Logged heartbeat loss in {name}; this group is excluded from later cycles.", "warning")
+                more_groups = index < len(active)
+                more_cycles = cycle < cycles and any(
+                    active_name not in excluded for active_name, _ in active
+                )
+                if more_groups or more_cycles:
+                    note("Waiting for the target heartbeat to recover before the next field group.")
+                    if not wait_for_recovery(heartbeat, events):
+                        events.write("cycle_stopped", field_group=name, reason="recovery_timeout")
+                        events.cycle = None
+                        return {"status": "recovery_timeout", "cycle": cycle, "field_group": name,
+                                "cycles_requested": cycles, "cycles_completed": completed_cycles,
+                                "frames_sent": total_sent, "excluded_groups": sorted(excluded),
+                                "observations": observations}
             elif status not in CONTINUE_STATUSES:
                 events.write("cycle_stopped", field_group=name, reason=status)
                 events.cycle = None
                 return {"status": status, "cycle": cycle, "field_group": name,
                         "cycles_requested": cycles, "cycles_completed": completed_cycles,
                         "frames_sent": total_sent, "excluded_groups": sorted(excluded),
-                        "findings": findings}
+                        "observations": observations}
         completed_cycles = cycle
         events.write("cycle_complete", excluded_groups=sorted(excluded), frames_sent=total_sent)
         note(f"Cycle {cycle}/{cycles} complete. {len(excluded)} group(s) excluded.", "success")
     events.cycle = None
-    return {"status": "findings" if findings else "no_failure",
+    return {"status": "observed_losses" if observations else "no_failure",
             "cycles_requested": cycles, "cycles_completed": completed_cycles,
             "frames_sent": total_sent, "excluded_groups": sorted(excluded),
-            "findings": findings}
+            "observations": observations}
 
 
 def run_beta_menu(ap_mac, sta_mac, interface, ssid, family=None):
@@ -544,10 +558,11 @@ def run_beta_menu(ap_mac, sta_mac, interface, ssid, family=None):
         details("Run summary", (("Result", result["status"]),
                                 ("Cycles completed", f"{result['cycles_completed']}/{cycles}"),
                                 ("Frames sent", str(result["frames_sent"])),
+                                ("Observed losses", str(len(result["observations"]))),
                                 ("Excluded groups", ", ".join(result["excluded_groups"]) or "none")))
         note(f"Event log: {events.path}",
-             "success" if result["status"] in ("no_failure", "findings") else "warning")
-        return 0 if result["status"] in ("no_failure", "findings") else 2
+             "success" if result["status"] in ("no_failure", "observed_losses") else "warning")
+        return 0 if result["status"] in ("no_failure", "observed_losses") else 2
     except (OSError, ValueError, RuntimeError, KeyError, IndexError, subprocess.CalledProcessError) as error:
         events.write("error", detail=str(error))
         note(f"Run stopped: {error}. Event log: {events.path}", "error")
