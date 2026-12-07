@@ -51,8 +51,14 @@ class BetaFuzzerTests(unittest.TestCase):
         self.assertEqual(status, 0)
         server_type.assert_called_once_with("192.0.2.5", 8765, "persisted-token")
         self.assertEqual([call.kwargs["max_frames"] for call in runner_type.call_args_list], [3, 2])
+        self.assertEqual([call.kwargs["batch_size"] for call in runner_type.call_args_list], [4, 4])
         self.assertEqual([call.kwargs["starting_send_id"] for call in runner_type.call_args_list], [0, 3])
         wizard.assert_not_called()
+
+    def test_batch_size_requires_an_explicit_value(self):
+        with patch("builtins.input", side_effect=("", "7")) as prompt:
+            self.assertEqual(beta_fuzzer.ask_positive_int("Total frames per batch", None, 32), 7)
+        self.assertEqual(prompt.call_count, 2)
 
     def test_failed_heartbeat_baseline_sends_no_frames(self):
         with tempfile.TemporaryDirectory() as directory:

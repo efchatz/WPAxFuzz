@@ -299,10 +299,13 @@ class BetaRunner:
 
 def ask_positive_int(prompt, default, maximum, *, minimum=1):
     while True:
-        raw = input(f"{prompt} (Enter = {default}): ").strip() or str(default)
+        hint = f"{minimum}–{maximum}" if default is None else f"Enter = {default}; {minimum}–{maximum}"
+        raw = input(f"{prompt} ({hint}): ").strip()
+        if not raw and default is not None:
+            raw = str(default)
         if raw.isdigit() and minimum <= int(raw) <= maximum:
             return int(raw)
-        print(f"Enter a number from {minimum} to {maximum}.")
+        note(f"Enter a number from {minimum} to {maximum}.", "warning")
 
 
 def local_ipv4_for_target(target_ip):
@@ -442,7 +445,8 @@ def run_beta_menu(ap_mac, sta_mac, interface, ssid, family=None):
     for index, (name, _) in enumerate(groups, 1):
         print(f"  {index}. {name}")
     note("Small batches make a detected heartbeat loss easier to trace to its frames.")
-    batch_size = ask_positive_int("Frames per discovery batch", 4, 32)
+    section("Run size", "Choose how many distinct frames to send before each heartbeat check.")
+    batch_size = ask_positive_int("Total frames per batch", None, 32)
     max_frames = ask_positive_int("Maximum discovery frames across all groups", 200, 2000, minimum=len(groups))
     per_group, remainder = divmod(max_frames, len(groups))
     budgets = [per_group + (index < remainder) for index in range(len(groups))]
