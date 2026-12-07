@@ -122,6 +122,7 @@ class EventLog:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._file = self.path.open("w", encoding="utf-8")
         self.sequence = 0
+        self.cycle = None
 
     def write(self, kind, **details):
         self.sequence += 1
@@ -132,6 +133,8 @@ class EventLog:
             "monotonic_ns": monotonic_ns(),
             **details,
         }
+        if self.cycle is not None:
+            record["cycle"] = self.cycle
         self._file.write(json.dumps(record, sort_keys=True) + "\n")
         self._file.flush()
         return record
@@ -401,14 +404,76 @@ def choose_generators(ap_mac, sta_mac, interface, ssid, family=None):
 def choose_run_size(group_count):
     while True:
         batch_size = ask_positive_int("Total frames per batch", None, 32)
-        try:
-            max_frames = ask_positive_int(
-                "Maximum discovery frames across all groups", 200, 2000,
-                minimum=group_count,
-            )
-        except MenuBack:
-            continue
-        return batch_size, max_frames
+        while True:
+            try:
+                max_frames = ask_positive_int(
+                    "Maximum discovery frames per cycle", 200, 2000,
+                    minimum=group_count,
+                )
+            except MenuBack:
+                break
+            try:
+                cycles = ask_positive_int("Fuzzing cycles", None, 100)
+            except MenuBack:
+                continue
+            return batch_size, max_frames, cycles
+
+
+REPRODUCED_STATUSES = {"reproduced_single_frame", "reproduced_sequence"}
+CONTINUE_STATUSES = REPRODUCED_STATUSES | {"no_failure", "not_reproduced"}
+
+
+def run_fuzz_cycles(heartbeat, sender, groups, interface, events, *, batch_size, max_frames, cycles):
+    """Run all active field groups once per cycle, retaining confirmed exclusions."""
+    excluded = set()
+    total_sent = 0
+    completed_cycles = 0
+    findings = []
+    for cycle in range(1, cycles + 1):
+        events.cycle = None
+        active = [(name, generator) for name, generator in groups if name not in excluded]
+        if not active:
+            events.write("all_groups_excluded", next_cycle=cycle, excluded_groups=sorted(excluded))
+            break
+        per_group, remainder = divmod(max_frames, len(active))
+        budgets = [per_group + (index < remainder) for index in range(len(active))]
+        events.cycle = cycle
+        section(f"Fuzzing cycle {cycle}/{cycles}", f"{len(active)} active field groups · {max_frames} discovery frames")
+        events.write("cycle_start", active_groups=[name for name, _ in active], group_budgets=budgets)
+        for index, ((name, generator), budget) in enumerate(zip(active, budgets), 1):
+            section(f"Field group {index}/{len(active)}", f"{name} · {budget} frames")
+            events.write("field_group_start", field_group=name, budget=budget)
+            runner = BetaRunner(heartbeat, sender, generator, interface, events,
+                                batch_size=batch_size, max_frames=budget,
+                                field_group=name, starting_send_id=total_sent)
+            result = runner.run()
+            send_id = getattr(runner, "send_id", None)
+            total_sent = send_id if isinstance(send_id, int) else total_sent + result.get("frames_sent", 0)
+            events.write("field_group_result", field_group=name, **result)
+            status = result["status"]
+            if status in REPRODUCED_STATUSES:
+                excluded.add(name)
+                findings.append({"cycle": cycle, "field_group": name, **result})
+                events.write("field_group_excluded", field_group=name, reason=status,
+                             starting_next_cycle=cycle + 1)
+                note(f"Reproduced heartbeat loss in {name}; it will be skipped in later cycles.", "warning")
+            elif status == "not_reproduced":
+                note(f"Heartbeat loss in {name} did not reproduce. The group remains active.", "warning")
+            elif status not in CONTINUE_STATUSES:
+                events.write("cycle_stopped", field_group=name, reason=status)
+                events.cycle = None
+                return {"status": status, "cycle": cycle, "field_group": name,
+                        "cycles_requested": cycles, "cycles_completed": completed_cycles,
+                        "frames_sent": total_sent, "excluded_groups": sorted(excluded),
+                        "findings": findings}
+        completed_cycles = cycle
+        events.write("cycle_complete", excluded_groups=sorted(excluded), frames_sent=total_sent)
+        note(f"Cycle {cycle}/{cycles} complete. {len(excluded)} group(s) excluded.", "success")
+    events.cycle = None
+    return {"status": "findings" if findings else "no_failure",
+            "cycles_requested": cycles, "cycles_completed": completed_cycles,
+            "frames_sent": total_sent, "excluded_groups": sorted(excluded),
+            "findings": findings}
 
 
 def run_beta_menu(ap_mac, sta_mac, interface, ssid, family=None):
@@ -454,45 +519,35 @@ def run_beta_menu(ap_mac, sta_mac, interface, ssid, family=None):
         for index, (name, _) in enumerate(groups, 1):
             print(f"  {index}. {name}")
         note("Small batches make a detected heartbeat loss easier to trace to its frames.")
-        section("Run size", "Choose how many distinct frames to send before each heartbeat check.")
+        section("Run size", "Set the batch, per-cycle frame budget, and number of full cycles.")
         try:
-            batch_size, max_frames = choose_run_size(len(groups))
+            batch_size, max_frames, cycles = choose_run_size(len(groups))
         except MenuBack:
             continue
         break
-    per_group, remainder = divmod(max_frames, len(groups))
-    budgets = [per_group + (index < remainder) for index in range(len(groups))]
     heartbeat = HeartbeatServer(target_ip, port, token)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     events = EventLog(Path("Logs") / f"beta-{stamp}-{secrets.token_hex(3)}.jsonl")
     events.write("session", ap_mac=ap_mac, sta_mac=sta_mac, target_ip=target_ip,
                  interface=interface, field_groups=[name for name, _ in groups],
-                 group_budgets=budgets, batch_size=batch_size)
+                 max_frames_per_cycle=max_frames, batch_size=batch_size, cycles_requested=cycles)
     try:
         heartbeat.start()
         details("Ready check", (("Open on station", f"http://{local_ipv4_for_target(target_ip)}:{port}/"),
-                                ("Discovery frames", str(max_frames)), ("Frames per batch", str(batch_size))))
+                                ("Frames per cycle", str(max_frames)), ("Frames per batch", str(batch_size)),
+                                ("Fuzzing cycles", str(cycles))))
         note("Waiting up to 30s for three heartbeats before sending frames.")
-        pauses = sum((budget + batch_size - 1) // batch_size for budget in budgets)
-        note(f"Expect {pauses} pauses of {SETTLE_SECONDS:g}s, plus {INTER_GROUP_WASHOUT_SECONDS:g}s after each field group.")
-        total_sent = 0
-        result = {"status": "no_failure", "frames_sent": 0}
-        for index, ((name, generator), budget) in enumerate(zip(groups, budgets), 1):
-            section(f"Field group {index}/{len(groups)}", f"{name} · {budget} frames")
-            events.write("field_group_start", field_group=name, budget=budget)
-            result = BetaRunner(heartbeat, sendp, generator, interface, events,
-                                batch_size=batch_size, max_frames=budget,
-                                field_group=name, starting_send_id=total_sent).run()
-            total_sent += result.get("frames_sent", budget if result["status"] == "no_failure" else 0)
-            events.write("field_group_result", field_group=name, **result)
-            if result["status"] != "no_failure":
-                result = {"field_group": name, **result}
-                break
-        else:
-            result = {"status": "no_failure", "frames_sent": total_sent, "field_groups_completed": len(groups)}
+        note(f"Each field group has a {SETTLE_SECONDS:g}s pause after each batch and a {INTER_GROUP_WASHOUT_SECONDS:g}s final observation.")
+        result = run_fuzz_cycles(heartbeat, sendp, groups, interface, events,
+                                 batch_size=batch_size, max_frames=max_frames, cycles=cycles)
         events.write("session_result", **result)
-        note(f"Result: {result['status']}. Event log: {events.path}", "success")
-        return 0 if result["status"] != "baseline_failed" else 2
+        details("Run summary", (("Result", result["status"]),
+                                ("Cycles completed", f"{result['cycles_completed']}/{cycles}"),
+                                ("Frames sent", str(result["frames_sent"])),
+                                ("Excluded groups", ", ".join(result["excluded_groups"]) or "none")))
+        note(f"Event log: {events.path}",
+             "success" if result["status"] in ("no_failure", "findings") else "warning")
+        return 0 if result["status"] in ("no_failure", "findings") else 2
     except (OSError, ValueError, RuntimeError, KeyError, IndexError, subprocess.CalledProcessError) as error:
         events.write("error", detail=str(error))
         note(f"Run stopped: {error}. Event log: {events.path}", "error")

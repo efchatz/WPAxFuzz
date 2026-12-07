@@ -38,7 +38,7 @@ class BetaFuzzerTests(unittest.TestCase):
         ), patch.object(beta_fuzzer, "choose_generators", return_value=[
             ("test/first", lambda: b"A"), ("test/second", lambda: b"B"),
         ]), patch.object(
-            beta_fuzzer, "ask_positive_int", side_effect=[4, 5],
+            beta_fuzzer, "ask_positive_int", side_effect=[4, 5, 1],
         ), patch.object(beta_fuzzer, "HeartbeatServer") as server_type, patch.object(
             beta_fuzzer, "EventLog"
         ), patch.object(beta_fuzzer, "BetaRunner") as runner_type, patch.object(
@@ -62,8 +62,92 @@ class BetaFuzzerTests(unittest.TestCase):
         self.assertEqual(prompt.call_count, 2)
 
     def test_back_from_total_frames_returns_to_batch_size(self):
-        with patch("builtins.input", side_effect=("4", "b", "8", "200")):
-            self.assertEqual(beta_fuzzer.choose_run_size(3), (8, 200))
+        with patch("builtins.input", side_effect=("4", "b", "8", "200", "2")):
+            self.assertEqual(beta_fuzzer.choose_run_size(3), (8, 200, 2))
+
+    def test_back_from_cycle_count_returns_to_per_cycle_budget(self):
+        with patch("builtins.input", side_effect=("4", "200", "b", "300", "2")):
+            self.assertEqual(beta_fuzzer.choose_run_size(3), (4, 300, 2))
+
+    def test_reproduced_group_is_skipped_in_later_cycles(self):
+        groups = [(name, lambda: b"A") for name in ("first", "second", "third")]
+        outcomes = [
+            {"status": "no_failure", "frames_sent": 2},
+            {"status": "reproduced_single_frame", "frames_sent": 2, "candidate_ids": [3]},
+            {"status": "no_failure", "frames_sent": 2},
+            {"status": "no_failure", "frames_sent": 3},
+            {"status": "no_failure", "frames_sent": 3},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "events.jsonl"
+            events = beta_fuzzer.EventLog(path)
+            with patch.object(beta_fuzzer, "BetaRunner") as runner_type:
+                runner_type.return_value.run.side_effect = outcomes
+                result = beta_fuzzer.run_fuzz_cycles(
+                    Mock(), Mock(), groups, "wlan0", events,
+                    batch_size=4, max_frames=6, cycles=2,
+                )
+            events.close()
+            records = [json.loads(line) for line in path.read_text().splitlines()]
+        self.assertEqual(result["status"], "findings")
+        self.assertEqual(result["cycles_completed"], 2)
+        self.assertEqual(result["excluded_groups"], ["second"])
+        self.assertEqual([call.kwargs["field_group"] for call in runner_type.call_args_list],
+                         ["first", "second", "third", "first", "third"])
+        self.assertEqual([call.kwargs["max_frames"] for call in runner_type.call_args_list], [2, 2, 2, 3, 3])
+        self.assertEqual([record["cycle"] for record in records if record["kind"] == "cycle_complete"], [1, 2])
+        self.assertEqual([record["field_group"] for record in records if record["kind"] == "field_group_excluded"],
+                         ["second"])
+
+    def test_unreproduced_loss_remains_active(self):
+        with tempfile.TemporaryDirectory() as directory:
+            events = beta_fuzzer.EventLog(Path(directory) / "events.jsonl")
+            with patch.object(beta_fuzzer, "BetaRunner") as runner_type:
+                runner_type.return_value.run.side_effect = [
+                    {"status": "not_reproduced", "frames_sent": 1},
+                    {"status": "no_failure", "frames_sent": 1},
+                ]
+                result = beta_fuzzer.run_fuzz_cycles(
+                    Mock(), Mock(), [("first", lambda: b"A")], "wlan0", events,
+                    batch_size=1, max_frames=1, cycles=2,
+                )
+            events.close()
+        self.assertEqual(runner_type.call_count, 2)
+        self.assertEqual(result["status"], "no_failure")
+        self.assertEqual(result["excluded_groups"], [])
+
+    def test_inconclusive_loss_stops_remaining_cycles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            events = beta_fuzzer.EventLog(Path(directory) / "events.jsonl")
+            with patch.object(beta_fuzzer, "BetaRunner") as runner_type:
+                runner_type.return_value.run.return_value = {"status": "inconclusive", "frames_sent": 1}
+                result = beta_fuzzer.run_fuzz_cycles(
+                    Mock(), Mock(), [("first", lambda: b"A")], "wlan0", events,
+                    batch_size=1, max_frames=1, cycles=3,
+                )
+            events.close()
+        self.assertEqual(runner_type.call_count, 1)
+        self.assertEqual(result["status"], "inconclusive")
+        self.assertEqual(result["cycles_completed"], 0)
+
+    def test_all_groups_excluded_ends_session_early(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "events.jsonl"
+            events = beta_fuzzer.EventLog(path)
+            with patch.object(beta_fuzzer, "BetaRunner") as runner_type:
+                runner_type.return_value.run.return_value = {
+                    "status": "reproduced_sequence", "frames_sent": 1,
+                }
+                result = beta_fuzzer.run_fuzz_cycles(
+                    Mock(), Mock(), [("only", lambda: b"A")], "wlan0", events,
+                    batch_size=1, max_frames=1, cycles=3,
+                )
+            events.close()
+            records = [json.loads(line) for line in path.read_text().splitlines()]
+        self.assertEqual(runner_type.call_count, 1)
+        self.assertEqual(result["cycles_completed"], 1)
+        self.assertIn("only", result["excluded_groups"])
+        self.assertIn("all_groups_excluded", [record["kind"] for record in records])
 
     def test_failed_heartbeat_baseline_sends_no_frames(self):
         with tempfile.TemporaryDirectory() as directory:
