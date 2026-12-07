@@ -3,18 +3,17 @@
 import os
 import sys
 
-import ascii_art
 from cli_input import read_menu_choice
-from Msgs_colors import bcolors
+from terminal_ui import screen, section, options as render_options, note
 
 
 MAIN_OPTIONS = (
-    'Fuzz Management Frames',
-    'Fuzz SAE exchange',
-    'Fuzz Control Frames',
-    f"Fuzz Data Frames {bcolors.WARNING}(BETA){bcolors.ENDC}",
-    'DoS attack module',
-    'Causal fuzzing with heartbeat (BETA)',
+    'Management frames',
+    'SAE exchange (advanced)',
+    'Control frames',
+    'Data frames (beta)',
+    'DoS replay module (advanced)',
+    'Heartbeat session: choose any frame family',
 )
 
 MANAGEMENT_OPTIONS = (
@@ -89,37 +88,30 @@ def clear_screen():
 
 def show_banner(banner, *, include_wifi=False):
     clear_screen()
-    print(banner)
-    if include_wifi:
-        print(ascii_art.wifi)
+    screen("Frame configuration", "Choose the frame and mode for this run.")
 
 
 def show_intro():
-    print(ascii_art.logo)
-    print('- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - \n\n')
-    print('\t\tThis tool is capable of fuzzing either any management, control or data frame of the 802.11\n\t\tprotocol or the SAE exchange. For the management, control or data frames, you can choose\n\t\teither the "standard" mode where all of the frames transmitted have valid size values or\n\t\tthe "random" mode where the size value is random. The SAE fuzzing operation requires an AP\n\t\tthat supports WPA3. Management, control or data frame fuzzing can be executed against any AP\n\t\t(WPA2 or WPA3). Finally, a DoS attack vector is implemented, which exploits the findings of\n\t\tthe management, control or data frames fuzzing.\n')
-    print('- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - \n\n')
+    screen("Choose a test", "Management, control, data, and advanced 802.11 workflows.")
 
 
 def show_starting(banner):
-    show_banner(banner, include_wifi=True)
-    print("Fasten your seatbelts and grab a coffee. Fuzzing is about to begin!")
+    screen("Fuzzing in progress")
+    note("Press Ctrl+C to stop the run safely.")
 
 
 def choose_menu(options, prompt, *, heading=None):
     if heading is not None:
-        print(heading)
-    for number, option in enumerate(options, start=1):
-        print(f"{number}) {option}")
-    print("\n")
+        section(heading)
+    render_options(options)
     return read_menu_choice(prompt, len(options))
 
 
 def choose_frame(options):
     return choose_menu(
-        options, "Select a frame to fuzz: ", heading="Which frames would you like to fuzz?"
+        options, "Frame number: ", heading="Frame subtype"
     )
 
 
 def read_direction():
-    return choose_menu(DIRECTION_OPTIONS, "Select a frame to fuzz: ")
+    return choose_menu(DIRECTION_OPTIONS, "Direction number: ", heading="Frame direction")

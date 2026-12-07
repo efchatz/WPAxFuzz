@@ -32,6 +32,7 @@ def main(argv=None):
 
     if not args.discover and config is not None and all(config) and sys.stdin.isatty():
         from cli_menu import choose_menu
+        from terminal_ui import screen, details, note
         import json
         from pathlib import Path
 
@@ -39,11 +40,16 @@ def main(argv=None):
             saved = json.loads(Path("src/config.json").read_text(encoding="utf-8"))
             ap = saved["AP_info"]
             sta = saved["STA_info"]
-            print("Saved target:")
-            print(f"  AP: {ap['AP_SSID']}  {ap['AP_MAC_ADDRESS']}  channel {ap.get('AP_CHANNEL', '?')}")
-            print(f"  STA: {sta['TARGETED_STA_MAC_ADDRESS']}  IP {sta.get('TARGETED_STA_IP_ADDRESS', 'unknown')}")
+            screen("Target selection", "Confirm the device and network before a test.")
+            details("Saved target:", (
+                ("Network", f"{ap['AP_SSID']}  •  channel {ap.get('AP_CHANNEL', '?')}"),
+                ("AP", ap["AP_MAC_ADDRESS"]),
+                ("Station", sta["TARGETED_STA_MAC_ADDRESS"]),
+                ("Station IP", sta.get("TARGETED_STA_IP_ADDRESS", "unknown")),
+                ("Monitor", "Heartbeat" if saved.get("MONITOR_info", {}).get("MODE") == "heartbeat_beta" else "Legacy ping/deauth"),
+            ))
         except (OSError, ValueError, KeyError, TypeError):
-            print("Saved target details are incomplete; run the setup wizard.")
+            note("Saved target details are incomplete; opening the setup wizard.", "warning")
             args.discover = True
         else:
             selection = choose_menu(
@@ -105,17 +111,23 @@ def main(argv=None):
     import ascii_art
 
 
+    import json
+    from pathlib import Path
+    try:
+        monitor = json.loads(Path("src/config.json").read_text(encoding="utf-8")).get("MONITOR_info", {})
+    except (OSError, ValueError, TypeError):
+        monitor = {}
+    monitor_label = "Heartbeat" if monitor.get("MODE") == "heartbeat_beta" else "Legacy ping/deauth"
+
     show_intro()
-    choice = choose_menu(MAIN_OPTIONS, 'Enter a choice: ')
+    from terminal_ui import details
+    details("Active target", (("Network", real_ap_ssid), ("AP", targeted_AP),
+                              ("Station", targeted_STA), ("Interface", att_interface),
+                              ("Monitor", monitor_label)))
+    choice = choose_menu(MAIN_OPTIONS, 'Test number: ', heading="Test family")
     if choice is None:
         return 2
     if choice in (1, 3, 4):
-        import json
-        from pathlib import Path
-        try:
-            monitor = json.loads(Path("src/config.json").read_text(encoding="utf-8")).get("MONITOR_info", {})
-        except (OSError, ValueError, TypeError):
-            monitor = {}
         if monitor.get("MODE") == "heartbeat_beta":
             from beta_fuzzer import run_beta_menu
             return run_beta_menu(targeted_AP, targeted_STA, att_interface, real_ap_ssid,

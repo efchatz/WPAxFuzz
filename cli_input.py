@@ -1,6 +1,7 @@
 """Prompts and validation shared by the interactive CLI."""
 
 from Msgs_colors import bcolors
+from terminal_ui import section, options
 
 
 def _read_response(prompt):
@@ -12,29 +13,29 @@ def _read_response(prompt):
 
 
 def read_menu_choice(prompt, last_choice):
-    response = _read_response(prompt)
-    if response is None:
-        return None
-    try:
-        choice = int(response)
-    except ValueError:
-        print(f"\n{bcolors.FAIL}Only integer inputs accepted{bcolors.ENDC}")
-        return None
-    if not 1 <= choice <= last_choice:
-        print(f"{bcolors.FAIL}\nNo such choice :({bcolors.ENDC}")
-        return None
-    return choice
+    while True:
+        response = _read_response(prompt)
+        if response is None or response.lower() in ("q", "quit", "cancel"):
+            return None
+        try:
+            choice = int(response)
+        except ValueError:
+            print(f"{bcolors.FAIL}Only integer inputs accepted. Enter 1–{last_choice}, or q to cancel.{bcolors.ENDC}")
+            continue
+        if not 1 <= choice <= last_choice:
+            print(f"{bcolors.FAIL}No such choice. Enter 1–{last_choice}, or q to cancel.{bcolors.ENDC}")
+            continue
+        return choice
 
 
 def read_mode():
-    print('Type "standard" for the standard mode')
-    print('Type "random" for the random mode\n\n')
-    response = _read_response("Enter a choice: ")
-    if response is None:
-        return None
-
-    mode = response.lower()
-    if mode not in ("standard", "random"):
-        print(f"{bcolors.FAIL}\nNo such mode :({bcolors.ENDC}")
-        return None
-    return mode
+    section("Mutation mode", "Standard keeps field lengths valid; random also mutates lengths.")
+    options(("Standard values", "Randomized values and lengths"))
+    while True:
+        response = _read_response("Mode number (Enter = 1): ")
+        if response is None or response.lower() in ("q", "quit", "cancel"):
+            return None
+        mode = {"": "standard", "1": "standard", "2": "random"}.get(response.lower(), response.lower())
+        if mode in ("standard", "random"):
+            return mode
+        print(f"{bcolors.FAIL}No such mode. Enter 1 or 2, or q to cancel.{bcolors.ENDC}")

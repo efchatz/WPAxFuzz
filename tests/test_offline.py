@@ -132,6 +132,10 @@ class MenuTests(unittest.TestCase):
         for patcher in (
             patch.dict(sys.modules, stubs),
             patch("fuzzer_init.load_config", return_value=CONFIG),
+            patch("pathlib.Path.read_text", return_value=json.dumps({
+                "AP_info": {"AP_SSID": CONFIG.real_ap_ssid, "AP_MAC_ADDRESS": CONFIG.targeted_AP, "AP_CHANNEL": "6"},
+                "STA_info": {"TARGETED_STA_MAC_ADDRESS": CONFIG.targeted_STA, "TARGETED_STA_IP_ADDRESS": "192.0.2.5"},
+            })),
             patch("subprocess.call"),
         ):
             patcher.start()
@@ -164,7 +168,7 @@ class MenuTests(unittest.TestCase):
         ) as beta:
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(fuzz.main([]), 0)
-        self.assertLess(output.getvalue().index("Saved target:"), output.getvalue().index("Fuzz Management Frames"))
+        self.assertLess(output.getvalue().index("Saved target:"), output.getvalue().index("Management frames"))
         beta.assert_called_once()
 
     def test_heartbeat_setup_routes_each_frame_family_to_heartbeat_runner(self):
@@ -186,7 +190,7 @@ class MenuTests(unittest.TestCase):
                 (str(last_choice + 1), "No such choice"),
             )
             for response, diagnostic in cases:
-                inputs = (*prefix, response)
+                inputs = (*prefix, response, "q")
                 with self.subTest(inputs=inputs), patch("builtins.input", side_effect=inputs):
                     with contextlib.redirect_stdout(io.StringIO()) as output:
                         self.assertEqual(fuzz.main([]), 2)
@@ -206,18 +210,25 @@ class MenuTests(unittest.TestCase):
             with self.subTest(response=response), patch("builtins.input", return_value=response):
                 self.assertEqual(read_menu_choice("Pick: ", 16), expected)
 
+    def test_invalid_menu_number_prompts_again(self):
+        with patch("builtins.input", side_effect=("99", "2")):
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(read_menu_choice("Pick: ", 3), 2)
+        self.assertIn("No such choice", output.getvalue())
+
 
     def test_mode_errors_return_status_two_before_starting_monitors(self):
         for menu in ("1", "3", "4"):
-            for response in ("", "unsupported"):
+            for response in ("unsupported",):
                 with self.subTest(menu=menu, response=response):
-                    with patch("builtins.input", side_effect=(menu, response)):
+                    with patch("builtins.input", side_effect=(menu, response, "q")):
                         with contextlib.redirect_stdout(io.StringIO()) as output:
                             self.assertEqual(fuzz.main([]), 2)
                     self.assertIn("No such mode", output.getvalue())
 
     def test_modes_are_case_insensitive_and_ignore_surrounding_whitespace(self):
-        for response, expected in ((" STANDARD ", "standard"), (" RaNdOm ", "random")):
+        for response, expected in ((" STANDARD ", "standard"), (" RaNdOm ", "random"),
+                                   ("", "standard"), ("1", "standard"), ("2", "random")):
             with self.subTest(response=response), patch("builtins.input", return_value=response):
                 with contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(read_mode(), expected)
@@ -236,13 +247,13 @@ class MenuTests(unittest.TestCase):
 class RenderingTests(unittest.TestCase):
     def test_frame_menu_numbers_options_and_validates_the_displayed_range(self):
         for response, expected in (("2", 2), ("3", None)):
-            with self.subTest(response=response), patch("builtins.input", return_value=response):
+            answers = (response,) if expected is not None else (response, "q")
+            with self.subTest(response=response), patch("builtins.input", side_effect=answers):
                 with contextlib.redirect_stdout(io.StringIO()) as output:
                     self.assertEqual(choose_frame(("First", "Second")), expected)
-                self.assertEqual(
-                    output.getvalue().splitlines()[:3],
-                    ["Which frames would you like to fuzz?", "1) First", "2) Second"],
-                )
+                self.assertIn("Frame subtype", output.getvalue())
+                self.assertIn("1. First", output.getvalue())
+                self.assertIn("2. Second", output.getvalue())
 
     def test_clear_screen_only_emits_control_codes_for_an_interactive_terminal(self):
         cases = (

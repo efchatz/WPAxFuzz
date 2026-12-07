@@ -9,6 +9,7 @@ import re
 import subprocess
 
 from network_discovery import active_arp_addresses, arp_addresses, ping_subnet_addresses, scan, scan_stations_tshark
+from terminal_ui import screen, section, details, note, options as render_options
 
 
 CONFIG_PATH = Path("src/config.json")
@@ -16,7 +17,7 @@ MAC = re.compile(r"^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$")
 
 
 def ask(prompt, default=""):
-    hint = f" [{default}; press Enter to use]" if default else ""
+    hint = f" (Enter = {default})" if default else ""
     value = input(f"{prompt}{hint}: ").strip()
     return value or default
 
@@ -32,8 +33,7 @@ def ask_mac(prompt, default=""):
 def choose(items, label):
     if not items:
         return None
-    for index, item in enumerate(items, 1):
-        print(f"  {index}. {label(item)}")
+    render_options([label(item) for item in items], back=False)
     while True:
         answer = ask("Select a number")
         if answer.isdigit() and 1 <= int(answer) <= len(items):
@@ -44,6 +44,7 @@ def choose(items, label):
 def configure_heartbeat(target_ip):
     from beta_fuzzer import HeartbeatServer, local_ipv4_for_target
 
+    screen("Heartbeat setup", "Open the page on the selected station and leave it visible.")
     while True:
         value = ask("Heartbeat server port", "8765")
         if value.isdigit() and 1024 <= int(value) <= 65535:
@@ -54,7 +55,8 @@ def configure_heartbeat(target_ip):
     try:
         server.start()
         url = f"http://{local_ipv4_for_target(target_ip)}:{port}/"
-        print(f"Open {url} in the selected STA's browser and keep the page visible.")
+        details("Connection check", (("Station IP", target_ip), ("Open on station", url)))
+        note("Keep this page visible while fuzzing; it sends one heartbeat each second.")
         while True:
             input("After the heartbeat page is open on the STA, press Enter to verify it: ")
             if server.baseline(timeout=20):
@@ -79,6 +81,7 @@ def main(argv=None):
         "--channels", help="optional comma-separated channels to scan",
     )
     args = parser.parse_args(argv)
+    screen("Target setup", "Discover an AP, select its station, then configure monitoring.")
     if args.seconds < 1 or args.seconds > 300:
         parser.error("--seconds must be between 1 and 300")
     try:
@@ -114,6 +117,7 @@ def main(argv=None):
         return 2
     aps, stations, peers = {}, {}, {}
     if not args.manual:
+        section("1 / 4  Discover nearby networks")
         print("Pinging the local IPv4 subnet to discover device addresses...")
         try:
             peers = ping_subnet_addresses()
@@ -131,11 +135,12 @@ def main(argv=None):
             return 2
 
     if args.manual:
+        section("2 / 4  Enter the access point")
         ap_mac = ask_mac("AP MAC")
         ssid = ask("AP SSID")
         channel_default = ""
     else:
-        print("\nAccess points observed:")
+        section("2 / 4  Choose an access point", "Select a network you control.")
         ap = choose(sorted(aps.items()), lambda item: f"{item[1][0] or '<hidden>'}  {item[0]}  channel {item[1][1] or '?'}")
         ap_mac = ap[0]
         ssid = ap[1][0] or ask("AP SSID (hidden network)")
@@ -175,7 +180,7 @@ def main(argv=None):
             peers.update(active_arp_addresses())
         except RuntimeError as error:
             print(f"Active ARP discovery unavailable: {error}")
-        print("\nStations observed on this Wi-Fi network:")
+        section("3 / 4  Choose a station", "Select the device you will observe during fuzzing.")
         sta_mac = choose(associated, lambda mac: f"{mac}  {peers.get(mac, 'IP unknown')}  AP {stations[mac]}  channel {radios[stations[mac]]}")
         ap_mac = stations[sta_mac]
         channel = str(radios[ap_mac])
@@ -229,7 +234,9 @@ def main(argv=None):
             print(f"Could not set {iface} to channel {channel}: {result.stderr.strip()}. No target configuration was saved.")
             return 2
         print(f"Could not set {iface} to channel {channel}: {result.stderr.strip()}. Manual values will be saved.")
-    print(f"Selected target: AP {ssid} {ap_mac} channel {channel}; STA {sta_mac} IP {target_ip}.")
+    section("4 / 4  Configure monitoring")
+    details("Selected target", (("Network", f"{ssid} • channel {channel}"), ("AP", ap_mac),
+                                ("Station", sta_mac), ("Station IP", target_ip), ("Interface", iface)))
     if ask("Configure heartbeat monitoring for this target? (Y/n)", "Y").lower() == "y":
         monitoring = configure_heartbeat(target_ip)
         if monitoring is None:

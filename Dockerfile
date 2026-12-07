@@ -12,4 +12,4 @@ WORKDIR /app
 COPY . .
 RUN mkdir -p /app/Logs
 
-CMD ["python3", "fuzz.py", "--discover"]
+CMD ["python3", "fuzz.py"]

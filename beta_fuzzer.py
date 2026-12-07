@@ -18,6 +18,7 @@ from cli_menu import (
     CONTROL_EXTENSION_OPTIONS, CONTROL_OPTIONS, DATA_OPTIONS, MANAGEMENT_OPTIONS,
     choose_frame, choose_menu, read_direction,
 )
+from terminal_ui import screen, section, details, note, progress
 
 
 HEARTBEAT_MAX_AGE = 3.5
@@ -263,7 +264,7 @@ class BetaRunner:
             return {"status": "baseline_failed"}
         self.last_healthy = monotonic()
         self.events.write("baseline_ready", field_group=self.field_group)
-        print(f"Heartbeat verified. Starting {self.field_group} batches.", flush=True)
+        note(f"Heartbeat verified. Starting {self.field_group}.", "success")
         generated = 0
         completed_batches = 0
         total_batches = (self.max_frames + self.batch_size - 1) // self.batch_size
@@ -282,10 +283,11 @@ class BetaRunner:
             self.events.write("batch_healthy", sent_count=self.send_id, field_group=self.field_group)
             completed_batches += 1
             sent_here = self.send_id - self.starting_send_id
-            print(f"{self.field_group}: batch {completed_batches}/{total_batches}, {sent_here}/{self.max_frames} frames; heartbeat healthy.", flush=True)
+            progress("frames", sent_here, self.max_frames,
+                     f"batch {completed_batches}/{total_batches} · heartbeat healthy")
             while self.sent and self.sent[0][0] < self.last_healthy - CANDIDATE_WINDOW_SECONDS:
                 self.sent.popleft()
-        print(f"Observing {self.field_group} for {INTER_GROUP_WASHOUT_SECONDS:g} seconds before the next group.", flush=True)
+        note(f"Observing for {INTER_GROUP_WASHOUT_SECONDS:g}s before the next field group.")
         deadline = monotonic() + INTER_GROUP_WASHOUT_SECONDS
         while monotonic() < deadline:
             sleep(max(0, min(CHECK_INTERVAL, deadline - monotonic())))
@@ -297,7 +299,7 @@ class BetaRunner:
 
 def ask_positive_int(prompt, default, maximum, *, minimum=1):
     while True:
-        raw = input(f"{prompt} [{default}]: ").strip() or str(default)
+        raw = input(f"{prompt} (Enter = {default}): ").strip() or str(default)
         if raw.isdigit() and minimum <= int(raw) <= maximum:
             return int(raw)
         print(f"Enter a number from {minimum} to {maximum}.")
@@ -429,13 +431,17 @@ def run_beta_menu(ap_mac, sta_mac, interface, ssid, family=None):
     except (ValueError, KeyError, TypeError) as error:
         print(f"Invalid saved beta target: {error}. Run setup again.")
         return 2
-    print(f"Beta target confirmed: AP {ssid} {ap_mac}; STA {sta_mac} at {target_ip}.")
+    screen("Heartbeat fuzzing", "Frames are sent in batches, then the station is observed.")
+    details("Target and monitor", (("Network", ssid), ("AP", ap_mac), ("Station", sta_mac),
+                                   ("Station IP", target_ip), ("Interface", interface),
+                                   ("Heartbeat port", str(port))))
     groups = choose_generators(ap_mac, sta_mac, interface, ssid, family=family)
     if not groups:
         return 2
-    print("Beta will test these field groups in order:")
+    section("Field groups", "The selected frame subtype will be tested across all fields.")
     for index, (name, _) in enumerate(groups, 1):
         print(f"  {index}. {name}")
+    note("Small batches make a detected heartbeat loss easier to trace to its frames.")
     batch_size = ask_positive_int("Frames per discovery batch", 4, 32)
     max_frames = ask_positive_int("Maximum discovery frames across all groups", 200, 2000, minimum=len(groups))
     per_group, remainder = divmod(max_frames, len(groups))
@@ -448,14 +454,15 @@ def run_beta_menu(ap_mac, sta_mac, interface, ssid, family=None):
                  group_budgets=budgets, batch_size=batch_size)
     try:
         heartbeat.start()
-        print(f"Using the wizard's heartbeat page at http://{local_ipv4_for_target(target_ip)}:{port}/.")
-        print("Waiting up to 30 seconds for three heartbeats before sending any frames...", flush=True)
+        details("Ready check", (("Open on station", f"http://{local_ipv4_for_target(target_ip)}:{port}/"),
+                                ("Discovery frames", str(max_frames)), ("Frames per batch", str(batch_size))))
+        note("Waiting up to 30s for three heartbeats before sending frames.")
         pauses = sum((budget + batch_size - 1) // batch_size for budget in budgets)
-        print(f"A full {max_frames}-frame run has {pauses} observation pauses of {SETTLE_SECONDS:g} seconds each, plus {INTER_GROUP_WASHOUT_SECONDS:g} seconds per field group.", flush=True)
+        note(f"Expect {pauses} pauses of {SETTLE_SECONDS:g}s, plus {INTER_GROUP_WASHOUT_SECONDS:g}s after each field group.")
         total_sent = 0
         result = {"status": "no_failure", "frames_sent": 0}
         for index, ((name, generator), budget) in enumerate(zip(groups, budgets), 1):
-            print(f"Field group {index}/{len(groups)}: {name} ({budget} frames).", flush=True)
+            section(f"Field group {index}/{len(groups)}", f"{name} · {budget} frames")
             events.write("field_group_start", field_group=name, budget=budget)
             result = BetaRunner(heartbeat, sendp, generator, interface, events,
                                 batch_size=batch_size, max_frames=budget,
@@ -468,11 +475,11 @@ def run_beta_menu(ap_mac, sta_mac, interface, ssid, family=None):
         else:
             result = {"status": "no_failure", "frames_sent": total_sent, "field_groups_completed": len(groups)}
         events.write("session_result", **result)
-        print(f"Beta result: {result['status']}. Event log: {events.path}")
+        note(f"Result: {result['status']}. Event log: {events.path}", "success")
         return 0 if result["status"] != "baseline_failed" else 2
     except (OSError, ValueError, RuntimeError, KeyError, IndexError, subprocess.CalledProcessError) as error:
         events.write("error", detail=str(error))
-        print(f"Beta run stopped: {error}. Event log: {events.path}")
+        note(f"Run stopped: {error}. Event log: {events.path}", "error")
         return 2
     except KeyboardInterrupt:
         events.write("interrupted")
