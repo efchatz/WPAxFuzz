@@ -149,6 +149,10 @@ def _main_once(argv=None, *, skip_target=False):
         raise MenuBack(to_target=True)
     if choice is None:
         return 2
+    if choice == 6:
+        from sequence_mode import run_observer_mode
+        run_observer_mode()
+        raise MenuBack()
     if choice in (1, 3, 4):
         if monitor.get("MODE") == "heartbeat_beta":
             from beta_fuzzer import run_beta_menu

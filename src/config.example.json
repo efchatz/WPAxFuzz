@@ -1,0 +1,18 @@
+{
+  "AP_info": {
+    "AP_MAC_ADDRESS": "",
+    "AP_SSID": "",
+    "AP_CHANNEL": "",
+    "AP_MAC_DIFFERENT_FREQUENCY": "00",
+    "CHANNEL_DIFFERENT_FREQUENCY": "00",
+    "PASSWORD": ""
+  },
+  "STA_info": {
+    "TARGETED_STA_MAC_ADDRESS": "",
+    "TARGETED_STA_IP_ADDRESS": ""
+  },
+  "ATT_interface_info": {
+    "ATTACKING_INTERFACE": "",
+    "MONITORING_INTERFACE": "00"
+  }
+}

@@ -6,7 +6,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     aircrack-ng arp-scan iproute2 iputils-ping iw libpcap0.8 net-tools sudo tshark wireless-tools \
     && rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir scapy==2.6.1
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
 
 WORKDIR /app
 COPY . .

@@ -13,6 +13,7 @@ MAIN_OPTIONS = (
     'Control frames',
     'Data frames (beta)',
     'DoS replay module (advanced)',
+    'Sequence mode (beta): observe selected link',
 )
 
 MANAGEMENT_OPTIONS = (

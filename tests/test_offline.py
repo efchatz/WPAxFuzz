@@ -17,7 +17,7 @@ from unittest.mock import Mock, patch
 
 import fuzz
 from cli_input import MenuQuit, read_menu_choice, read_mode
-from cli_menu import choose_frame, clear_screen
+from cli_menu import MAIN_OPTIONS, choose_frame, clear_screen
 from Connection_monitors.AlivenessCheck import AllvCheck
 from fuzzer_init import ConfigError, FuzzerConfig, load_config
 from Logging import LogFiles
@@ -142,7 +142,7 @@ class MenuTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     numeric_prompts = (
-        ((), 5),
+        ((), 6),
         (("1", "standard"), 8),
         (("1", "random", "1"), 2),
         (("1", "random", "3"), 2),
@@ -155,11 +155,21 @@ class MenuTests(unittest.TestCase):
         (("4", "standard", "1"), 16),
     )
 
+    def test_existing_test_families_keep_their_positions(self):
+        self.assertEqual(MAIN_OPTIONS[:5], (
+            'Management frames', 'SAE exchange (advanced)', 'Control frames',
+            'Data frames (beta)', 'DoS replay module (advanced)',
+        ))
+        self.assertEqual(len(MAIN_OPTIONS), 6)
+
     def test_main_menu_has_no_duplicate_heartbeat_option(self):
-        with patch("builtins.input", side_effect=("6", "q")):
+        with patch("builtins.input", side_effect=("6", "q")), patch(
+            "sequence_mode.run_observer_mode", return_value=0,
+        ) as observer:
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(fuzz.main([]), 0)
-        self.assertIn("No such choice", output.getvalue())
+        observer.assert_called_once_with()
+        self.assertIn("Sequence mode (beta): observe selected link", output.getvalue())
         self.assertNotIn("Heartbeat session: choose any frame family", output.getvalue())
 
     def test_saved_target_menu_is_first_when_interactive(self):
@@ -167,6 +177,7 @@ class MenuTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(fuzz.main([]), 0)
         self.assertLess(output.getvalue().index("Saved target:"), output.getvalue().index("Management frames"))
+        self.assertLess(output.getvalue().index("Test family"), output.getvalue().index("Sequence mode (beta)"))
 
     def test_back_from_mode_returns_to_test_menu(self):
         with patch("builtins.input", side_effect=("1", "b", "q")):

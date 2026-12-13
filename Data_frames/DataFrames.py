@@ -138,7 +138,7 @@ class DataFrames:
         }
     
     def rotating_symbol(self):
-        subprocess.call(['./Data_frames/rot.sh'])
+        subprocess.call(['bash', 'spinner.sh'])
     
     def extract_frame_info(self):
         for frame_type in self.data_subtypes:

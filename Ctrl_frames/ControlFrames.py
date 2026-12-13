@@ -160,7 +160,7 @@ class ControlFrames:
         }
         
     def rotating_symbol(self):
-        subprocess.call(['./Ctrl_frames/rot.sh'])
+        subprocess.call(['bash', 'spinner.sh'])
         
     def extract_frame_info(self):
         for frame_type in self.ctrl_subtypes:

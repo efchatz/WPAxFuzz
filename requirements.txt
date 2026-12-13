@@ -1,2 +1,1 @@
-scapy
-Aircrack-ng
+scapy==2.6.1

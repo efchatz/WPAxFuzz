@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+Logs/
+src/config.json
+*.pcap
+*.pcapng
