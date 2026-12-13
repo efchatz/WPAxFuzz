@@ -40,9 +40,11 @@ def build_initial_harness(report):
         seeds.append({
             "id": "observed_link_continuity",
             "purpose": "Document the active link as a baseline for later sequence work",
-            "steps": [_step("data", data_evidence.get("source", sta) if data_evidence else sta,
-                            data_evidence.get("receiver", ap) if data_evidence else ap, observed=True,
-                            evidence=data_evidence.get("frame_sha256") if data_evidence else None)],
+            "context": [_step("data", data_evidence.get("source", sta) if data_evidence else sta,
+                              data_evidence.get("receiver", ap) if data_evidence else ap, observed=True,
+                              evidence=data_evidence.get("frame_sha256") if data_evidence else None)],
+            "steps": [],
+            "expected_observations": [],
             "assumptions": ["The capture does not establish association history or security completion"],
             "ready_for_transmission": False,
         })
@@ -50,17 +52,19 @@ def build_initial_harness(report):
         seeds.append({
             "id": "discovery_to_association",
             "purpose": "Review the standard connection path against the selected AP's advertisements",
+            "context": [_step("beacon_or_probe_response", ap, "broadcast_or_sta", observed=True,
+                              evidence=ap_evidence.get("frame_sha256") if ap_evidence else None)],
             "steps": [
-                _step("beacon_or_probe_response", ap, "broadcast_or_sta", observed=True,
-                      evidence=ap_evidence.get("frame_sha256") if ap_evidence else None),
                 _step("authentication_request", sta, ap,
                       observed=bool(counts.get("authentication_request"))),
-                _step("authentication_response", ap, sta,
-                      observed=bool(counts.get("authentication_response"))),
                 _step("association_request", sta, ap, observed=bool(requests),
                       evidence=assoc_evidence.get("frame_sha256") if assoc_evidence else None),
-                _step("association_response", ap, sta,
-                      observed=bool(counts.get("association_response"))),
+            ],
+            "expected_observations": [
+                {"after_step": 0, **_step("authentication_response", ap, sta,
+                    observed=bool(counts.get("authentication_response")))},
+                {"after_step": 1, **_step("association_response", ap, sta,
+                    observed=bool(counts.get("association_response")))},
             ],
             "assumptions": ["Unobserved steps are protocol hypotheses, not captured frames",
                             "Authentication method and negotiated security are unresolved"],
@@ -68,7 +72,8 @@ def build_initial_harness(report):
         })
     if not seeds:
         seeds.append({"id": "insufficient_evidence", "purpose": "Collect more pair evidence",
-                      "steps": [], "assumptions": ["No usable pair or AP advertisement evidence was captured"],
+                      "context": [], "steps": [], "expected_observations": [],
+                      "assumptions": ["No usable pair or AP advertisement evidence was captured"],
                       "ready_for_transmission": False})
 
     report_hash = sha256(json.dumps(report, sort_keys=True, separators=(",", ":")).encode()).hexdigest()

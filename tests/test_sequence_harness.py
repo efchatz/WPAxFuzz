@@ -22,15 +22,22 @@ class SequenceHarnessTests(unittest.TestCase):
         self.assertEqual([seed["id"] for seed in harness["seeds"]],
                          ["observed_link_continuity", "discovery_to_association"])
         steps = harness["seeds"][1]["steps"]
-        self.assertTrue(steps[0]["observed"])
-        self.assertFalse(steps[3]["observed"])
+        self.assertEqual([step["frame"] for step in steps],
+                         ["authentication_request", "association_request"])
+        self.assertFalse(steps[1]["observed"])
+        self.assertEqual(harness["seeds"][1]["context"][0]["frame"], "beacon_or_probe_response")
+        self.assertEqual([item["frame"] for item in harness["seeds"][1]["expected_observations"]],
+                         ["authentication_response", "association_response"])
+        self.assertEqual(steps[1]["timing"]["after_observation"], "authentication_response")
         self.assertTrue(all(not seed["ready_for_transmission"] for seed in harness["seeds"]))
         self.assertEqual(harness["validation"]["status"], "planning_only")
         self.assertEqual(harness["template_format"], 1)
-        self.assertEqual(steps[0]["fields"]["advertised_ie_ids"]["value"], [0, 48])
-        self.assertEqual(steps[3]["fields"]["ssid"]["status"], "unknown")
+        self.assertEqual(steps[0]["fields"]["authentication_algorithm"]["status"], "fuzz_variable")
+        self.assertEqual(steps[0]["fields"]["authentication_algorithm"]["domain"]["max"], 65535)
+        self.assertEqual(steps[1]["fields"]["ssid"]["status"], "unknown_required")
         self.assertEqual(harness["seeds"][1]["validation"]["status"], "blocked")
         self.assertTrue(any("active link" in text for text in harness["seeds"][1]["validation"]["blockers"]))
+        self.assertFalse(any("AP-origin" in text for text in harness["seeds"][1]["validation"]["blockers"]))
 
     def test_sta_request_ie_evidence_does_not_fill_unknown_field_values(self):
         report = {
@@ -44,7 +51,7 @@ class SequenceHarnessTests(unittest.TestCase):
                                                               "evidence": {"frame_sha256": "b"}}]},
         }
         harness = build_initial_harness(report)
-        association = harness["seeds"][0]["steps"][3]
+        association = harness["seeds"][0]["steps"][1]
         self.assertEqual(association["fields"]["observed_sta_ie_ids"]["value"], [0, 1, 48])
         self.assertIsNone(association["fields"]["security_ies"]["value"])
 
