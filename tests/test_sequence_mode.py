@@ -16,7 +16,8 @@ class SequenceModeTests(unittest.TestCase):
             "STA_info": {"TARGETED_STA_MAC_ADDRESS": "aa:bb:cc:dd:ee:02"},
             "ATT_interface_info": {"ATTACKING_INTERFACE": "wlan0"},
         }
-        report = {"state": "unknown", "confidence": "none", "observations": 0, "evidence": [],
+        report = {"format": 1, "ap": "aa:bb:cc:dd:ee:01", "sta": "aa:bb:cc:dd:ee:02",
+                  "state": "unknown", "confidence": "none", "observations": 0, "evidence": [],
                   "capture_channel_end": "36",
                   "target_profile": {"ap_advertisements": [], "sta_association_requests": [],
                                      "pair_event_counts": {}}}
@@ -35,9 +36,14 @@ class SequenceModeTests(unittest.TestCase):
                 self.assertEqual(observe.call_args.args,
                                  ("wlan0", "36", "aa:bb:cc:dd:ee:01", "aa:bb:cc:dd:ee:02"))
                 self.assertEqual(observe.call_args.kwargs["capture_path"].parent, Path("Logs"))
-                saved = list(Path("Logs").glob("link-observation-*.json"))
+                saved = [path for path in Path("Logs").glob("link-observation-*.json")
+                         if not path.name.endswith("-harness.json")]
                 self.assertEqual(len(saved), 1)
                 self.assertEqual(json.loads(saved[0].read_text())["state"], "unknown")
+                harnesses = list(Path("Logs").glob("link-observation-*-harness.json"))
+                self.assertEqual(len(harnesses), 1)
+                self.assertEqual(json.loads(harnesses[0].read_text())["seeds"][0]["id"],
+                                 "insufficient_evidence")
             finally:
                 os.chdir(previous)
 

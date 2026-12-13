@@ -10,6 +10,7 @@ import subprocess
 
 from cli_input import MenuBack, MenuQuit
 from link_state_observer import estimate, observations_from_pcap, target_profile_from_pcap
+from sequence_harness import build_initial_harness
 from terminal_ui import details, note, screen, section
 
 
@@ -102,7 +103,10 @@ def run_observer_mode():
 
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    section("2 / 2  Link-state estimate")
+    harness = build_initial_harness(report)
+    harness_path = capture_path.with_name(capture_path.stem + "-harness.json")
+    harness_path.write_text(json.dumps(harness, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    section("2 / 2  Link-state estimate and initial harness")
     profile = report["target_profile"]
     details("Result", (("State", report["state"]), ("Confidence", report["confidence"]),
                        ("Pair observations", report["observations"]),
@@ -111,9 +115,13 @@ def run_observer_mode():
                        ("AP advertisements", len(profile["ap_advertisements"])),
                        ("STA requests", len(profile["sta_association_requests"])),
                        ("Channel at end", report["capture_channel_end"]),
-                       ("Report", str(report_path)), ("Capture", str(capture_path))))
+                       ("Report", str(report_path)), ("Capture", str(capture_path)),
+                       ("Harness", str(harness_path))))
     for item in report["evidence"][-8:]:
         print(f"  {item['kind']}: {item['interpretation']}")
+    for seed in harness["seeds"]:
+        frames = " -> ".join(step["frame"] for step in seed["steps"]) or "none"
+        note(f"Harness {seed['id']}: {frames}")
     note("This is an observation, not proof that the peer accepted every captured frame.")
     if report["capture_channel_end"] != str(channel):
         note("The radio was no longer on the selected channel at capture end; treat missing evidence cautiously.", "warning")
