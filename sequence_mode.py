@@ -13,7 +13,7 @@ from link_state_observer import estimate, observations_from_pcap, target_profile
 from terminal_ui import details, note, screen, section
 
 
-CAPTURE_SECONDS = 45
+CAPTURE_SECONDS = 120
 
 
 def observe_pair(interface, channel, ap, sta, *, capture_path, seconds=CAPTURE_SECONDS):
@@ -41,6 +41,11 @@ def observe_pair(interface, channel, ap, sta, *, capture_path, seconds=CAPTURE_S
     )
     if result.returncode or not capture.is_file():
         raise RuntimeError(result.stderr.strip() or "passive capture failed")
+    final_info = subprocess.run(
+        ["iw", "dev", interface, "info"],
+        capture_output=True, text=True, timeout=10, check=False,
+    )
+    final_match = re.search(r"\bchannel\s+(\d+)\b", final_info.stdout) if not final_info.returncode else None
     report = estimate(observations_from_pcap(capture, ap, sta), ap, sta)
     report["target_profile"] = target_profile_from_pcap(capture, ap, sta)
     report["capture_file"] = str(capture)
@@ -54,6 +59,9 @@ def observe_pair(interface, channel, ap, sta, *, capture_path, seconds=CAPTURE_S
     report["interface"] = interface
     report["channel"] = channel
     report["capture_channel_confirmed"] = match.group(1)
+    report["capture_channel_end"] = final_match.group(1) if final_match else "unknown"
+    if report["capture_channel_end"] != str(channel):
+        report["limits"].append("radio channel differed or could not be verified after capture")
     return report
 
 
@@ -98,12 +106,17 @@ def run_observer_mode():
     profile = report["target_profile"]
     details("Result", (("State", report["state"]), ("Confidence", report["confidence"]),
                        ("Pair observations", report["observations"]),
+                       ("Management/EAPOL", sum(count for kind, count in profile["pair_event_counts"].items()
+                                                if kind not in ("data",))),
                        ("AP advertisements", len(profile["ap_advertisements"])),
                        ("STA requests", len(profile["sta_association_requests"])),
+                       ("Channel at end", report["capture_channel_end"]),
                        ("Report", str(report_path)), ("Capture", str(capture_path))))
     for item in report["evidence"][-8:]:
         print(f"  {item['kind']}: {item['interpretation']}")
     note("This is an observation, not proof that the peer accepted every captured frame.")
+    if report["capture_channel_end"] != str(channel):
+        note("The radio was no longer on the selected channel at capture end; treat missing evidence cautiously.", "warning")
     note("The saved capture includes other devices heard on this channel; handle it as network data.")
     input("Press Enter to return to the test menu: ")
     return 0

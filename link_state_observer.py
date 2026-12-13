@@ -5,6 +5,7 @@ when a capture is read; the inference core accepts normalized observations.
 """
 
 import argparse
+from collections import deque
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -15,6 +16,7 @@ MAC = re.compile(r"^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$", re.I)
 IE_NAMES = {0: "SSID", 1: "supported_rates", 45: "HT_capabilities",
             48: "RSN", 50: "extended_rates", 191: "VHT_capabilities",
             255: "extension"}
+MAX_PAIR_EVIDENCE = 64
 
 
 def normalize_mac(value):
@@ -35,16 +37,17 @@ def estimate(observations, ap, sta):
     for item in observations:
         kind = item["kind"]
         counts[kind] = counts.get(kind, 0) + 1
-        record = {key: item[key] for key in ("time", "kind", "source", "status") if key in item}
+        record = {key: item[key] for key in ("time", "kind", "source", "receiver", "status", "frame_sha256")
+                  if key in item}
         if kind == "authentication_response" and item.get("status") == 0 and state not in ("associated_security_unresolved",):
             state, confidence = "authenticated", "medium"
             evidence.append({**record, "interpretation": "successful authentication response observed"})
         elif kind in ("association_response", "reassociation_response") and item.get("status") == 0:
             state, confidence = "associated_security_unresolved", "medium"
             evidence.append({**record, "interpretation": "successful association response observed; security completion unknown"})
-        elif kind == "data" and state in ("unknown", "authenticated"):
+        elif kind in ("data", "eapol") and state in ("unknown", "authenticated"):
             state, confidence = "associated_security_unresolved", "low"
-            evidence.append({**record, "interpretation": "pair data observed; association history and security state not captured"})
+            evidence.append({**record, "interpretation": "pair traffic observed; association history and security state not captured"})
         elif kind in ("deauthentication", "disassociation"):
             evidence.append({**record, "interpretation": "notification observed; acceptance and resulting state unverified"})
         elif kind in ("authentication_response", "association_response", "reassociation_response"):
@@ -59,7 +62,7 @@ def estimate(observations, ap, sta):
 def observations_from_pcap(path, ap, sta):
     """Yield pair-specific frame metadata from a saved pcap or pcapng file."""
     try:
-        from scapy.all import Dot11, Dot11Auth, Dot11AssoResp, Dot11ReassoResp, PcapReader
+        from scapy.all import Dot11, Dot11Auth, Dot11AssoResp, Dot11ReassoResp, EAPOL, PcapReader
     except ImportError as exc:
         raise RuntimeError("Scapy is required to read captures; install project requirements") from exc
     ap, sta = normalize_mac(ap), normalize_mac(sta)
@@ -77,20 +80,30 @@ def observations_from_pcap(path, ap, sta):
             if frame.type == 0:
                 if bssid != ap:
                     continue
-                if frame.subtype == 11 and source == ap and packet.haslayer(Dot11Auth):
-                    kind, status = "authentication_response", int(packet[Dot11Auth].status)
+                if frame.subtype == 11 and packet.haslayer(Dot11Auth):
+                    if source == ap:
+                        kind, status = "authentication_response", int(packet[Dot11Auth].status)
+                    elif source == sta:
+                        kind = "authentication_request"
                 elif frame.subtype == 1 and source == ap and packet.haslayer(Dot11AssoResp):
                     kind, status = "association_response", int(packet[Dot11AssoResp].status)
                 elif frame.subtype == 3 and source == ap and packet.haslayer(Dot11ReassoResp):
                     kind, status = "reassociation_response", int(packet[Dot11ReassoResp].status)
+                elif frame.subtype == 0 and source == sta:
+                    kind = "association_request"
+                elif frame.subtype == 2 and source == sta:
+                    kind = "reassociation_request"
                 elif frame.subtype == 12:
                     kind = "deauthentication"
                 elif frame.subtype == 10:
                     kind = "disassociation"
+                elif frame.subtype == 13:
+                    kind = "action"
             elif frame.type == 2 and (int(frame.FCfield) & 0x3) in (1, 2):
-                kind = "data"
+                kind = "eapol" if packet.haslayer(EAPOL) else "data"
             if kind:
-                item = {"time": float(packet.time), "kind": kind, "source": source}
+                item = {"time": float(packet.time), "kind": kind, "source": source,
+                        "receiver": dest, "frame_sha256": sha256(bytes(frame)).hexdigest()}
                 if status is not None:
                     item["status"] = status
                 yield item
@@ -177,11 +190,29 @@ def target_profile_from_pcap(path, ap, sta):
                     "evidence": {"time": float(packet.time), "source": source,
                                  "frame_sha256": sha256(bytes(frame)).hexdigest()},
                 }
+    pair_counts = {}
+    pair_first_seen = None
+    pair_last_seen = None
+    pair_evidence = deque(maxlen=MAX_PAIR_EVIDENCE)
+    pair_non_data_events = 0
+    for item in observations_from_pcap(path, ap, sta):
+        kind = item["kind"]
+        pair_counts[kind] = pair_counts.get(kind, 0) + 1
+        pair_first_seen = item["time"] if pair_first_seen is None else min(pair_first_seen, item["time"])
+        pair_last_seen = item["time"] if pair_last_seen is None else max(pair_last_seen, item["time"])
+        if kind != "data":
+            pair_non_data_events += 1
+            pair_evidence.append(item)
     return {
         "format": 1,
         "ap_advertisements": list(groups["ap_advertisements"].values()),
         "sta_association_requests": list(groups["sta_association_requests"].values()),
         "counts": counts,
+        "pair_event_counts": pair_counts,
+        "pair_first_seen": pair_first_seen,
+        "pair_last_seen": pair_last_seen,
+        "pair_evidence": list(pair_evidence),
+        "pair_evidence_omitted": pair_non_data_events - len(pair_evidence),
         "negotiated_pmf": "unknown",
         "limits": ["advertised capabilities do not prove negotiation",
                    "missing association frames leave STA capabilities unknown"],

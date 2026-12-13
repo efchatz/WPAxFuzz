@@ -17,7 +17,9 @@ class SequenceModeTests(unittest.TestCase):
             "ATT_interface_info": {"ATTACKING_INTERFACE": "wlan0"},
         }
         report = {"state": "unknown", "confidence": "none", "observations": 0, "evidence": [],
-                  "target_profile": {"ap_advertisements": [], "sta_association_requests": []}}
+                  "capture_channel_end": "36",
+                  "target_profile": {"ap_advertisements": [], "sta_association_requests": [],
+                                     "pair_event_counts": {}}}
         with tempfile.TemporaryDirectory() as directory:
             previous = os.getcwd()
             try:
@@ -58,6 +60,7 @@ class SequenceModeTests(unittest.TestCase):
                                                     capture_path=capture_path, seconds=5)
             self.assertTrue(capture_path.exists())
             self.assertEqual(report["capture_bytes"], len(b"capture"))
+            self.assertEqual(report["capture_channel_end"], "36")
         self.assertEqual(run.call_args_list[0].args[0],
                          ["iw", "dev", "wlan0", "set", "channel", "36"])
         command = run.call_args_list[2].args[0]
@@ -65,6 +68,9 @@ class SequenceModeTests(unittest.TestCase):
         self.assertEqual(command[4], "duration:5")
         self.assertEqual(Path(command[-1]), capture_path)
         self.assertEqual(report["state"], "associated_security_unresolved")
+
+    def test_default_capture_window_is_two_minutes(self):
+        self.assertEqual(sequence_mode.CAPTURE_SECONDS, 120)
 
     def test_wrong_radio_channel_stops_before_capture(self):
         result = type("Result", (), {"returncode": 0, "stderr": "",

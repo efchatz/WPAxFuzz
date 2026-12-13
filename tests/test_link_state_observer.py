@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from link_state_observer import estimate, rsn_capabilities, target_profile_from_pcap
+from link_state_observer import estimate, observations_from_pcap, rsn_capabilities, target_profile_from_pcap
 
 
 AP = "aa:bb:cc:dd:ee:01"
@@ -67,6 +67,24 @@ class LinkStateObserverTests(unittest.TestCase):
         self.assertEqual(len(profile["ap_advertisements"]), 1)
         self.assertEqual(len(profile["sta_association_requests"]), 1)
         self.assertTrue(profile["ap_advertisements"][0]["rsn"]["pmf_required"])
+        self.assertEqual(profile["negotiated_pmf"], "unknown")
+        self.assertEqual(profile["pair_event_counts"]["association_request"], 1)
+        self.assertEqual(profile["pair_evidence"][0]["receiver"], AP)
+
+    @unittest.skipUnless(importlib.util.find_spec("scapy"), "Scapy not installed")
+    def test_eapol_is_observed_without_claiming_handshake_completion(self):
+        from scapy.all import Dot11, EAPOL, LLC, RadioTap, SNAP, wrpcap
+
+        frame = (RadioTap() / Dot11(type=2, subtype=0, FCfield=2,
+                                  addr1=STA, addr2=AP, addr3=AP) /
+                 LLC() / SNAP(code=0x888e) / EAPOL(version=2, type=3))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "capture.pcap"
+            wrpcap(str(path), [frame])
+            observations = list(observations_from_pcap(path, AP, STA))
+            profile = target_profile_from_pcap(path, AP, STA)
+        self.assertEqual(observations[0]["kind"], "eapol")
+        self.assertEqual(profile["pair_event_counts"]["eapol"], 1)
         self.assertEqual(profile["negotiated_pmf"], "unknown")
 
 
