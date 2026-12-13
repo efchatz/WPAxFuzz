@@ -1,35 +1,59 @@
 """Passive observation of the AP/STA pair selected at fuzzer startup."""
 
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 from pathlib import Path
+import re
+import secrets
 import subprocess
-from tempfile import TemporaryDirectory
 
 from cli_input import MenuBack, MenuQuit
-from link_state_observer import estimate, observations_from_pcap
+from link_state_observer import estimate, observations_from_pcap, target_profile_from_pcap
 from terminal_ui import details, note, screen, section
 
 
 CAPTURE_SECONDS = 45
 
 
-def observe_pair(interface, channel, ap, sta, *, seconds=CAPTURE_SECONDS):
-    """Capture briefly on the wizard's interface; retain only the JSON report."""
+def observe_pair(interface, channel, ap, sta, *, capture_path, seconds=CAPTURE_SECONDS):
+    """Capture on the selected interface and retain evidence for later review."""
     if not 1 <= seconds <= 300:
         raise ValueError("capture duration must be 1–300 seconds")
-    with TemporaryDirectory(prefix="wpax-observe-") as directory:
-        capture = Path(directory) / "link.pcapng"
-        result = subprocess.run(
-            ["tshark", "-i", interface, "-a", f"duration:{seconds}", "-w", str(capture)],
-            capture_output=True, text=True, timeout=seconds + 20, check=False,
-        )
-        if result.returncode or not capture.is_file():
-            raise RuntimeError(result.stderr.strip() or "passive capture failed")
-        report = estimate(observations_from_pcap(capture, ap, sta), ap, sta)
+    capture = Path(capture_path)
+    capture.parent.mkdir(parents=True, exist_ok=True)
+    tuned = subprocess.run(
+        ["iw", "dev", interface, "set", "channel", str(channel)],
+        capture_output=True, text=True, timeout=10, check=False,
+    )
+    if tuned.returncode:
+        raise RuntimeError(f"could not set {interface} to channel {channel}: {tuned.stderr.strip()}")
+    info = subprocess.run(
+        ["iw", "dev", interface, "info"],
+        capture_output=True, text=True, timeout=10, check=False,
+    )
+    match = re.search(r"\bchannel\s+(\d+)\b", info.stdout) if not info.returncode else None
+    if not match or match.group(1) != str(channel):
+        raise RuntimeError(f"{interface} is not confirmed on channel {channel}; capture stopped")
+    result = subprocess.run(
+        ["tshark", "-i", interface, "-a", f"duration:{seconds}", "-w", str(capture)],
+        capture_output=True, text=True, timeout=seconds + 20, check=False,
+    )
+    if result.returncode or not capture.is_file():
+        raise RuntimeError(result.stderr.strip() or "passive capture failed")
+    report = estimate(observations_from_pcap(capture, ap, sta), ap, sta)
+    report["target_profile"] = target_profile_from_pcap(capture, ap, sta)
+    report["capture_file"] = str(capture)
+    report["capture_bytes"] = capture.stat().st_size
+    digest = sha256()
+    with capture.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    report["capture_sha256"] = digest.hexdigest()
     report["capture_seconds"] = seconds
     report["interface"] = interface
     report["channel"] = channel
+    report["capture_channel_confirmed"] = match.group(1)
     return report
 
 
@@ -59,20 +83,27 @@ def run_observer_mode():
     if answer:
         note("Enter, b, or q is required.", "warning")
         return 2
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(3)
+    capture_path = Path("Logs") / f"link-observation-{stamp}.pcapng"
+    report_path = capture_path.with_suffix(".json")
     try:
-        report = observe_pair(interface, channel, ap, sta)
+        report = observe_pair(interface, channel, ap, sta, capture_path=capture_path)
     except (OSError, RuntimeError, subprocess.TimeoutExpired, ValueError) as error:
         note(f"Observation failed: {error}", "error")
         return 2
 
-    report_path = Path("Logs") / ("link-observation-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + ".json")
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     section("2 / 2  Link-state estimate")
+    profile = report["target_profile"]
     details("Result", (("State", report["state"]), ("Confidence", report["confidence"]),
-                       ("Pair observations", report["observations"]), ("Report", str(report_path))))
+                       ("Pair observations", report["observations"]),
+                       ("AP advertisements", len(profile["ap_advertisements"])),
+                       ("STA requests", len(profile["sta_association_requests"])),
+                       ("Report", str(report_path)), ("Capture", str(capture_path))))
     for item in report["evidence"][-8:]:
         print(f"  {item['kind']}: {item['interpretation']}")
     note("This is an observation, not proof that the peer accepted every captured frame.")
+    note("The saved capture includes other devices heard on this channel; handle it as network data.")
     input("Press Enter to return to the test menu: ")
     return 0

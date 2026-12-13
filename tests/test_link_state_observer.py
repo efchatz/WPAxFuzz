@@ -1,6 +1,9 @@
+import importlib.util
+from pathlib import Path
+import tempfile
 import unittest
 
-from link_state_observer import estimate
+from link_state_observer import estimate, rsn_capabilities, target_profile_from_pcap
 
 
 AP = "aa:bb:cc:dd:ee:01"
@@ -8,6 +11,13 @@ STA = "aa:bb:cc:dd:ee:02"
 
 
 class LinkStateObserverTests(unittest.TestCase):
+    def test_rsn_pmf_bits_are_parsed_only_when_complete(self):
+        rsn = bytes.fromhex("0100000fac040100000fac040100000fac02c000")
+        self.assertEqual(rsn_capabilities(rsn),
+                         {"status": "parsed", "pmf_capable": True, "pmf_required": True})
+        self.assertEqual(rsn_capabilities(rsn[:-1])["status"], "truncated")
+        self.assertIsNone(rsn_capabilities(rsn[:-1])["pmf_capable"])
+
     def test_existing_link_does_not_claim_security_completion(self):
         result = estimate([{"time": 1.0, "kind": "data", "source": STA}], AP, STA)
         self.assertEqual(result["state"], "associated_security_unresolved")
@@ -34,6 +44,30 @@ class LinkStateObserverTests(unittest.TestCase):
         result = estimate([], AP, STA)
         self.assertEqual(result["state"], "unknown")
         self.assertEqual(result["confidence"], "none")
+
+    @unittest.skipUnless(importlib.util.find_spec("scapy"), "Scapy not installed")
+    def test_profile_separates_ap_advertisement_and_sta_request(self):
+        from scapy.all import Dot11, Dot11AssoReq, Dot11Beacon, Dot11Elt, RadioTap, wrpcap
+
+        rsn = bytes.fromhex("0100000fac040100000fac040100000fac02c000")
+        beacon = (RadioTap() / Dot11(type=0, subtype=8, addr1="ff:ff:ff:ff:ff:ff",
+                                    addr2=AP, addr3=AP) / Dot11Beacon() /
+                  Dot11Elt(ID=0, info=b"TestNet") / Dot11Elt(ID=48, info=rsn))
+        request = (RadioTap() / Dot11(type=0, subtype=0, addr1=AP, addr2=STA, addr3=AP) /
+                   Dot11AssoReq() / Dot11Elt(ID=48, info=rsn))
+        other = (RadioTap() / Dot11(type=0, subtype=8, addr1="ff:ff:ff:ff:ff:ff",
+                                   addr2="aa:bb:cc:dd:ee:03", addr3="aa:bb:cc:dd:ee:03") /
+                 Dot11Beacon() / Dot11Elt(ID=48, info=rsn))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "capture.pcap"
+            wrpcap(str(path), [beacon, request, other])
+            profile = target_profile_from_pcap(path, AP, STA)
+        self.assertEqual(profile["counts"]["ap_beacons"], 1)
+        self.assertEqual(profile["counts"]["sta_association_requests"], 1)
+        self.assertEqual(len(profile["ap_advertisements"]), 1)
+        self.assertEqual(len(profile["sta_association_requests"]), 1)
+        self.assertTrue(profile["ap_advertisements"][0]["rsn"]["pmf_required"])
+        self.assertEqual(profile["negotiated_pmf"], "unknown")
 
 
 if __name__ == "__main__":

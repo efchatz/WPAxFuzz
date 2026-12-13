@@ -5,12 +5,16 @@ when a capture is read; the inference core accepts normalized observations.
 """
 
 import argparse
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
 
 
 MAC = re.compile(r"^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$", re.I)
+IE_NAMES = {0: "SSID", 1: "supported_rates", 45: "HT_capabilities",
+            48: "RSN", 50: "extended_rates", 191: "VHT_capabilities",
+            255: "extension"}
 
 
 def normalize_mac(value):
@@ -90,6 +94,98 @@ def observations_from_pcap(path, ap, sta):
                 if status is not None:
                     item["status"] = status
                 yield item
+
+
+def rsn_capabilities(info):
+    """Read MFPR/MFPC from a complete RSN element; never guess on truncation."""
+    info = bytes(info)
+    offset = 0
+
+    def take(size):
+        nonlocal offset
+        if offset + size > len(info):
+            raise ValueError("truncated RSN element")
+        value = info[offset:offset + size]
+        offset += size
+        return value
+
+    try:
+        version = int.from_bytes(take(2), "little")
+        if version != 1:
+            return {"status": "unsupported_version", "pmf_capable": None, "pmf_required": None}
+        take(4)  # Group cipher suite
+        pairwise_count = int.from_bytes(take(2), "little")
+        take(4 * pairwise_count)
+        akm_count = int.from_bytes(take(2), "little")
+        take(4 * akm_count)
+        capabilities = int.from_bytes(take(2), "little")
+    except ValueError:
+        return {"status": "truncated", "pmf_capable": None, "pmf_required": None}
+    return {"status": "parsed", "pmf_capable": bool(capabilities & (1 << 7)),
+            "pmf_required": bool(capabilities & (1 << 6))}
+
+
+def target_profile_from_pcap(path, ap, sta):
+    """Summarize advertised capabilities from the selected BSSID and STA.
+
+    AP advertisements and STA association requests are kept separate. Their
+    presence does not establish that a capability was negotiated for this link.
+    """
+    try:
+        from scapy.all import Dot11, Dot11Elt, PcapReader
+    except ImportError as exc:
+        raise RuntimeError("Scapy is required to read captures; install project requirements") from exc
+    ap, sta = normalize_mac(ap), normalize_mac(sta)
+    groups = {"ap_advertisements": {}, "sta_association_requests": {}}
+    counts = {"ap_beacons": 0, "ap_probe_responses": 0,
+              "sta_association_requests": 0, "sta_reassociation_requests": 0}
+    with PcapReader(str(path)) as packets:
+        for packet in packets:
+            if not packet.haslayer(Dot11):
+                continue
+            frame = packet[Dot11]
+            source = (frame.addr2 or "").lower()
+            destination = (frame.addr1 or "").lower()
+            bssid = (frame.addr3 or "").lower()
+            if frame.type != 0 or bssid != ap:
+                continue
+            if source == ap and frame.subtype in (8, 5):
+                group = "ap_advertisements"
+                kind = "beacon" if frame.subtype == 8 else "probe_response"
+                counts["ap_beacons" if frame.subtype == 8 else "ap_probe_responses"] += 1
+            elif source == sta and destination == ap and frame.subtype in (0, 2):
+                group = "sta_association_requests"
+                kind = "association_request" if frame.subtype == 0 else "reassociation_request"
+                counts["sta_association_requests" if frame.subtype == 0 else "sta_reassociation_requests"] += 1
+            else:
+                continue
+            elements = {}
+            element = packet.getlayer(Dot11Elt)
+            while isinstance(element, Dot11Elt):
+                elements.setdefault(int(element.ID), bytes(element.info))
+                element = element.payload
+            rsn = (rsn_capabilities(elements[48]) if 48 in elements else
+                   {"status": "not_observed", "pmf_capable": None, "pmf_required": None})
+            ie_ids = sorted(elements)
+            signature = (kind, tuple(ie_ids), elements.get(48))
+            if signature not in groups[group]:
+                groups[group][signature] = {
+                    "kind": kind,
+                    "ie_ids": ie_ids,
+                    "named_ies": [IE_NAMES[ie] for ie in ie_ids if ie in IE_NAMES],
+                    "rsn": rsn,
+                    "evidence": {"time": float(packet.time), "source": source,
+                                 "frame_sha256": sha256(bytes(frame)).hexdigest()},
+                }
+    return {
+        "format": 1,
+        "ap_advertisements": list(groups["ap_advertisements"].values()),
+        "sta_association_requests": list(groups["sta_association_requests"].values()),
+        "counts": counts,
+        "negotiated_pmf": "unknown",
+        "limits": ["advertised capabilities do not prove negotiation",
+                   "missing association frames leave STA capabilities unknown"],
+    }
 
 
 def main(argv=None):
