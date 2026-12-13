@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 
 from link_state_observer import normalize_mac
+from harness_templates import enrich_harness
 
 
 def _step(kind, sender, receiver, *, observed, evidence=None):
@@ -71,7 +72,7 @@ def build_initial_harness(report):
                       "ready_for_transmission": False})
 
     report_hash = sha256(json.dumps(report, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return {
+    harness = {
         "format": 1,
         "kind": "initial_sequence_harness",
         "created_at": datetime.now(timezone.utc).isoformat(),
@@ -89,3 +90,4 @@ def build_initial_harness(report):
                    "Observed frames do not prove peer acceptance",
                    "Missing association frames leave negotiated security unknown"],
     }
+    return enrich_harness(harness, report)

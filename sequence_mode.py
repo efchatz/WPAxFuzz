@@ -121,7 +121,8 @@ def run_observer_mode():
         print(f"  {item['kind']}: {item['interpretation']}")
     for seed in harness["seeds"]:
         frames = " -> ".join(step["frame"] for step in seed["steps"]) or "none"
-        note(f"Harness {seed['id']}: {frames}")
+        note(f"Harness {seed['id']} ({seed['validation']['status']}): {frames}")
+        note(f"  {len(seed['validation']['blockers'])} validation blocker(s); review details in the harness JSON.")
     note("This is an observation, not proof that the peer accepted every captured frame.")
     if report["capture_channel_end"] != str(channel):
         note("The radio was no longer on the selected channel at capture end; treat missing evidence cautiously.", "warning")
