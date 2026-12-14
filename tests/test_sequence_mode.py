@@ -78,6 +78,48 @@ class SequenceModeTests(unittest.TestCase):
     def test_default_capture_window_is_two_minutes(self):
         self.assertEqual(sequence_mode.CAPTURE_SECONDS, 120)
 
+    def test_next_trial_needs_enter_and_reuses_observation(self):
+        config = {"AP_info": {"AP_MAC_ADDRESS": "aa:bb:cc:dd:ee:01", "AP_CHANNEL": "36"},
+                  "STA_info": {"TARGETED_STA_MAC_ADDRESS": "aa:bb:cc:dd:ee:02",
+                               "TARGETED_STA_IP_ADDRESS": "192.0.2.5"},
+                  "ATT_interface_info": {"ATTACKING_INTERFACE": "wlan0"},
+                  "MONITOR_info": {"MODE": "heartbeat_beta", "PORT": 8765, "TOKEN": "test"}}
+        report = {"format": 1, "ap": "aa:bb:cc:dd:ee:01", "sta": "aa:bb:cc:dd:ee:02",
+                  "state": "unknown", "confidence": "none", "observations": 0, "evidence": [],
+                  "capture_channel_end": "36",
+                  "target_profile": {"ap_advertisements": [], "sta_association_requests": [],
+                                     "pair_event_counts": {}}}
+        first = {"agent": {"status": "accepted"}, "seeds": []}
+        next_plan = {"agent": {"status": "accepted_feedback_proposal"},
+                     "seeds": [{"steps": [{"frame": "rts"}]}]}
+        outcome = {"status": "healthy_after_trial", "frames_sent": 2,
+                   "event_log": "Logs/trial.jsonl"}
+        with tempfile.TemporaryDirectory() as directory:
+            previous = os.getcwd()
+            try:
+                os.chdir(directory)
+                Path("src").mkdir()
+                Path("src/config.json").write_text(json.dumps(config))
+                with patch("sys.stdout", new_callable=io.StringIO), patch.object(
+                    sequence_mode, "observe_pair", return_value=report,
+                ) as observe, patch.object(
+                    sequence_mode, "build_initial_harness", return_value=first,
+                ), patch("beta_fuzzer.local_ipv4_for_target", return_value="192.0.2.10"), patch(
+                    "sequence_trial.run_bounded_trial", side_effect=[
+                        (outcome, Path("Logs/trial-1.json")),
+                        ({"status": "baseline_unhealthy", "frames_sent": 0,
+                          "event_log": "Logs/trial-2.jsonl"}, Path("Logs/trial-2.json")),
+                    ],
+                ) as trial, patch("sequence_trial.propose_next_harness", return_value=next_plan), patch(
+                    "builtins.input", side_effect=["", "y", "", ""],
+                ):
+                    self.assertEqual(sequence_mode.run_observer_mode(), 0)
+                observe.assert_called_once()
+                self.assertEqual(trial.call_count, 2)
+                self.assertTrue(list(Path("Logs").glob("*-cycle-2-harness.json")))
+            finally:
+                os.chdir(previous)
+
     def test_wrong_radio_channel_stops_before_capture(self):
         result = type("Result", (), {"returncode": 0, "stderr": "",
                                      "stdout": "channel 104 (5520 MHz)"})()

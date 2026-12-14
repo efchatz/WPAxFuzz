@@ -132,7 +132,7 @@ def run_observer_mode():
     if report["capture_channel_end"] != str(channel):
         note("The radio was no longer on the selected channel at capture end; treat missing evidence cautiously.", "warning")
     note("The saved capture includes other devices heard on this channel; handle it as network data.")
-    trial_answer = input("Run one bounded sequence trial with heartbeat monitoring? [y/N]: ").strip().lower()
+    trial_answer = input("Start bounded sequence trials with heartbeat monitoring? [y/N]: ").strip().lower()
     if trial_answer in ("y", "yes"):
         from beta_fuzzer import local_ipv4_for_target
         from sequence_trial import propose_next_harness, run_bounded_trial
@@ -146,24 +146,40 @@ def run_observer_mode():
                 url = f"http://{local_ipv4_for_target(target_ip)}:{int(monitor['PORT'])}/"
                 note(f"Keep the heartbeat page open on the selected STA: {url}")
                 note("The trial sends at most four frames, then watches the target for 15 seconds.")
-                result, trial_path = run_bounded_trial(
-                    config, report, harness, capture_path,
-                    ready=lambda active_url: input(
-                        f"Heartbeat server is ready at {active_url}. Open it on the target, then press Enter: "
-                    ),
-                )
-                details("Trial result", (("Status", result["status"]),
-                                         ("Frames sent", result["frames_sent"]),
-                                         ("Event log", result["event_log"]),
-                                         ("Result", str(trial_path))))
-                if result["status"] in ("healthy_after_trial", "heartbeat_loss_observed"):
+                cycle = 1
+                while True:
+                    result, trial_path = run_bounded_trial(
+                        config, report, harness, capture_path,
+                        ready=(lambda active_url: input(
+                            f"Heartbeat server is ready at {active_url}. Open it on the target, then press Enter: "
+                        )) if cycle == 1 else (lambda _active_url: None),
+                    )
+                    details(f"Trial {cycle} result", (("Status", result["status"]),
+                                                      ("Frames sent", result["frames_sent"]),
+                                                      ("Event log", result["event_log"]),
+                                                      ("Result", str(trial_path))))
+                    if result["status"] not in ("healthy_after_trial", "heartbeat_loss_observed"):
+                        note("Trial stopped; review the result before another transmission.", "warning")
+                        break
                     note("Asking the local agent for a next plan; it will not run automatically.")
                     next_harness = propose_next_harness(report, harness, result)
-                    if next_harness is not None:
-                        next_path = capture_path.with_name(capture_path.stem + "-next-harness.json")
-                        next_path.write_text(json.dumps(next_harness, indent=2, sort_keys=True) + "\n",
-                                             encoding="utf-8")
-                        note(f"Next proposed harness: {next_path}")
+                    if next_harness is None or next_harness["agent"]["status"] == "feedback_fallback":
+                        note("No validated next proposal is available.", "warning")
+                        break
+                    next_path = capture_path.with_name(capture_path.stem + f"-cycle-{cycle + 1}-harness.json")
+                    next_path.write_text(json.dumps(next_harness, indent=2, sort_keys=True) + "\n",
+                                         encoding="utf-8")
+                    frames = " -> ".join(step["frame"] for step in next_harness["seeds"][0]["steps"])
+                    note(f"Next proposed harness: {frames}")
+                    note(f"Saved to {next_path}")
+                    answer = input("Press Enter to run this bounded trial, or q to stop: ").strip().lower()
+                    if answer in ("q", "quit", "b", "back"):
+                        break
+                    if answer:
+                        note("Next trial was not started; Enter is required.", "warning")
+                        break
+                    harness = next_harness
+                    cycle += 1
             except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
                 note(f"Trial could not start: {error}", "error")
     input("Press Enter to return to the test menu: ")

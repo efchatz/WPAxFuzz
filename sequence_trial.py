@@ -157,8 +157,10 @@ def propose_next_harness(report, previous, result):
     ).hexdigest()
     next_harness["feedback"] = feedback
     enrich_harness(next_harness, report)
+    previous_generation = max((seed.get("lineage", {}).get("generation", 0)
+                               for seed in previous.get("seeds", [])), default=0)
     for seed in next_harness["seeds"]:
-        seed["lineage"]["generation"] = 1
+        seed["lineage"]["generation"] = previous_generation + 1
         seed["lineage"]["parent"] = result["seed_id"]
         seed["ready_for_transmission"] = False
     return next_harness
