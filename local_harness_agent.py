@@ -10,7 +10,7 @@ from urllib.request import Request, urlopen
 
 MODEL = "qwen3:1.7b"
 ENDPOINT = "http://127.0.0.1:11434/api/chat"
-MAX_STEPS = 6
+MAX_STEPS = 4
 KNOWLEDGE_PATH = Path(__file__).with_name("agent_knowledge") / "ieee80211_2024_core.json"
 
 
@@ -37,47 +37,49 @@ def apply_proposal(harness, proposal):
     """Apply only actions already approved by the state-aware rule catalog."""
     if not isinstance(proposal, dict):
         raise ValueError("agent proposal must be an object")
+    if set(proposal) != {"seed_id", "sequence"}:
+        raise ValueError("agent proposal has missing or unexpected fields")
     seed = next((item for item in harness["seeds"] if item["id"] == proposal.get("seed_id")), None)
     if seed is None or not seed["steps"]:
         raise ValueError("agent selected a seed with no approved actions")
     requested = proposal.get("sequence")
     if not isinstance(requested, list) or not 1 <= len(requested) <= MAX_STEPS:
-        raise ValueError("agent sequence length is outside 1–6 steps")
+        raise ValueError("agent sequence length is outside 1–4 steps")
     catalog = {_action_key(step): step for step in seed["steps"]}
     if any(not isinstance(key, str) or key not in catalog for key in requested):
         raise ValueError("agent proposed an action outside the state-aware catalog")
-    hypothesis = proposal.get("hypothesis")
-    if not isinstance(hypothesis, str) or not 1 <= len(hypothesis.strip()) <= 240:
-        raise ValueError("agent hypothesis is missing or too long")
     steps = [dict(catalog[key]) for key in requested]
     expected = []
     for index, step in enumerate(steps):
         item = _expected_for(step, seed)
         item["after_step"] = index
         expected.append(item)
+        step["timing"] = {"order": "start" if index == 0 else "after_expected_observation",
+                          "delay_ms": None, "status": "unresolved"}
+        if index:
+            step["timing"]["after_observation"] = expected[index - 1]["frame"]
     seed["steps"] = steps
     seed["expected_observations"] = expected
-    seed["agent_rationale"] = hypothesis.strip()
     seed["lineage"] = {"generation": 0, "parent": None,
                        "mutation": "local_model_initial_order"}
     return seed["id"]
 
 
-def propose_with_ollama(report, harness, *, endpoint=ENDPOINT, model=MODEL):
+def propose_with_ollama(report, harness, *, feedback=None, endpoint=ENDPOINT, model=MODEL):
     """Send compact evidence to a loopback model; never send raw packets."""
     choices = {seed["id"]: sorted({_action_key(step) for step in seed["steps"]})
-               for seed in harness["seeds"] if seed["steps"]}
+               for seed in harness["seeds"]
+               if seed["steps"] and all(step["sender"] == "fuzzer" for step in seed["steps"])}
     if not choices:
         return None
     knowledge, _ = load_knowledge()
     schema = {
         "type": "object", "additionalProperties": False,
-        "required": ["seed_id", "sequence", "hypothesis"],
+        "required": ["seed_id", "sequence"],
         "properties": {
             "seed_id": {"type": "string", "enum": list(choices)},
             "sequence": {"type": "array", "minItems": 1, "maxItems": MAX_STEPS,
                          "items": {"type": "string", "enum": sorted({a for values in choices.values() for a in values})}},
-            "hypothesis": {"type": "string", "maxLength": 240},
         },
     }
     summary = {
@@ -92,6 +94,8 @@ def propose_with_ollama(report, harness, *, endpoint=ENDPOINT, model=MODEL):
                               "rules": [{"id": rule["id"], "clause": rule["clause"],
                                          "text": rule["text"]} for rule in knowledge["rules"]]},
     }
+    if feedback is not None:
+        summary["previous_trial_feedback"] = feedback
     request_body = {
         "model": model, "stream": False, "format": schema, "think": False,
         "options": {"temperature": 0.2, "num_ctx": 4096, "num_predict": 160},
@@ -101,6 +105,7 @@ def propose_with_ollama(report, harness, *, endpoint=ENDPOINT, model=MODEL):
                 "in any order with repetition. The target's observed state is uncertain. "
                 "Use the supplied standard-derived rulebook as constraints. Do not invent a state transition. "
                 "A legitimate baseline is not yet established. Do not claim a disconnect is proven. "
+                "If feedback is present, propose a next sequence for a separate future trial. "
                 "Return only the requested JSON fields.")},
             {"role": "user", "content": json.dumps(summary, sort_keys=True)},
         ],

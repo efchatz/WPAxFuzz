@@ -169,7 +169,7 @@ class MenuTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(fuzz.main([]), 0)
         observer.assert_called_once_with()
-        self.assertIn("Sequence mode (beta): observe selected link", output.getvalue())
+        self.assertIn("Sequence mode (beta): observe and trial", output.getvalue())
         self.assertNotIn("Heartbeat session: choose any frame family", output.getvalue())
 
     def test_saved_target_menu_is_first_when_interactive(self):

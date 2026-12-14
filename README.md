@@ -79,7 +79,7 @@ Use a Linux host or VM with a monitor-mode capable Wi-Fi adapter. The container 
 
 1. Put the adapter in monitor mode and run `sudo docker compose build` followed by `sudo docker compose run --rm wpaxfuzz`.
 2. At the startup target screen, reuse the saved AP–STA pair or run the setup wizard to scan and select another pair. The wizard saves local settings in `src/config.json`; this file is ignored by Git. `src/config.example.json` shows its fields.
-3. Choose Management, SAE, Control, Data, or DoS replay from the original menu. Option 6, **Sequence mode (beta)**, passively observes the selected pair and saves a JSON profile with its packet capture under `Logs/`. It does not transmit fuzzing sequences yet.
+3. Choose Management, SAE, Control, Data, or DoS replay from the original menu. Option 6, **Sequence mode (beta)**, passively observes the selected pair and saves a JSON profile with its packet capture under `Logs/`. It then offers one opt-in, heartbeat-gated sequence trial with at most four frames and a saved feedback report.
 4. In the interactive menus, `b` returns to the previous menu and `q` quits. Fuzzing logs are written under `Logs/`, which is also ignored by Git.
 
 The legacy ping monitor needs a reachable STA. A Windows firewall may block ICMP echo, and a target running on the VM host can give misleading connectivity results. The setup wizard uses routed-interface discovery and AP/STA radio scans; an unavailable STA IP can be entered manually. Heartbeat monitoring is configured in the wizard and is described in [CONTAINER.md](CONTAINER.md).

@@ -27,7 +27,6 @@ class LocalAgentTests(unittest.TestCase):
         response = {"message": {"content": json.dumps({
             "seed_id": "active_link_cross_family",
             "sequence": ["probe_request:fuzzer", "rts:fuzzer"],
-            "hypothesis": "Check for unexpected loss",
         })}}
         with patch("local_harness_agent.urlopen", return_value=io.BytesIO(
             json.dumps(response).encode("utf-8"),
@@ -44,7 +43,7 @@ class LocalAgentTests(unittest.TestCase):
     def test_valid_local_proposal_reorders_only_approved_actions(self):
         proposal = {"seed_id": "active_link_cross_family",
                     "sequence": ["rts:fuzzer", "probe_request:fuzzer", "rts:fuzzer"],
-                    "hypothesis": "Check for unexpected loss after a mixed control/management sequence"}
+                    }
         with patch("local_harness_agent.propose_with_ollama", return_value=proposal):
             harness = build_initial_harness(active_report(), use_local_agent=True)
         self.assertEqual(harness["agent"]["status"], "accepted")
@@ -54,12 +53,12 @@ class LocalAgentTests(unittest.TestCase):
         self.assertEqual([item["after_step"] for item in seed["expected_observations"]], [0, 1, 2])
         self.assertEqual(seed["lineage"]["mutation"], "local_model_initial_order")
         self.assertIn("should remain connected", seed["hypothesis"])
-        self.assertIn("mixed control/management", seed["agent_rationale"])
+        self.assertNotIn("agent_rationale", seed)
         self.assertFalse(seed["ready_for_transmission"])
 
     def test_invalid_proposal_falls_back_to_rule_catalog(self):
         proposal = {"seed_id": "active_link_cross_family", "sequence": ["deauthentication:ap"],
-                    "hypothesis": "invalid"}
+                    }
         with patch("local_harness_agent.propose_with_ollama", return_value=proposal):
             harness = build_initial_harness(active_report(), use_local_agent=True)
         self.assertEqual(harness["agent"]["status"], "fallback")
@@ -74,7 +73,7 @@ class LocalAgentTests(unittest.TestCase):
     def test_agent_cannot_mix_target_side_action_into_fuzzer_seed(self):
         proposal = {"seed_id": "active_link_cross_family",
                     "sequence": ["qos_null_data:aa:bb:cc:dd:ee:02"],
-                    "hypothesis": "mixed roles"}
+                    }
         with patch("local_harness_agent.propose_with_ollama", return_value=proposal):
             harness = build_initial_harness(active_report(), use_local_agent=True)
         self.assertEqual(harness["agent"]["status"], "fallback")

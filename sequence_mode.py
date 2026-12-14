@@ -68,7 +68,7 @@ def observe_pair(interface, channel, ap, sta, *, capture_path, seconds=CAPTURE_S
 
 def run_observer_mode():
     """Capture the already selected pair, then return to the test menu."""
-    screen("Sequence mode / link observer", "Observing the AP and STA selected at startup.", hero=True)
+    screen("Sequence mode / observe and trial", "Observe the selected link, then optionally test one sequence.", hero=True)
     try:
         config = json.loads(Path("src/config.json").read_text(encoding="utf-8"))
         ap_info = config["AP_info"]
@@ -132,5 +132,34 @@ def run_observer_mode():
     if report["capture_channel_end"] != str(channel):
         note("The radio was no longer on the selected channel at capture end; treat missing evidence cautiously.", "warning")
     note("The saved capture includes other devices heard on this channel; handle it as network data.")
+    trial_answer = input("Run one bounded sequence trial with heartbeat monitoring? [y/N]: ").strip().lower()
+    if trial_answer in ("y", "yes"):
+        from beta_fuzzer import local_ipv4_for_target
+        from sequence_trial import propose_next_harness, run_bounded_trial
+
+        monitor = config.get("MONITOR_info", {})
+        if monitor.get("MODE") != "heartbeat_beta":
+            note("Heartbeat monitoring is not configured for this target. Run the setup wizard first.", "warning")
+        else:
+            target_ip = config["STA_info"].get("TARGETED_STA_IP_ADDRESS")
+            try:
+                url = f"http://{local_ipv4_for_target(target_ip)}:{int(monitor['PORT'])}/"
+                note(f"Keep the heartbeat page open on the selected STA: {url}")
+                note("The trial sends at most four frames, then watches the target for 15 seconds.")
+                result, trial_path = run_bounded_trial(config, report, harness, capture_path)
+                details("Trial result", (("Status", result["status"]),
+                                         ("Frames sent", result["frames_sent"]),
+                                         ("Event log", result["event_log"]),
+                                         ("Result", str(trial_path))))
+                if result["status"] in ("healthy_after_trial", "heartbeat_loss_observed"):
+                    note("Asking the local agent for a next plan; it will not run automatically.")
+                    next_harness = propose_next_harness(report, harness, result)
+                    if next_harness is not None:
+                        next_path = capture_path.with_name(capture_path.stem + "-next-harness.json")
+                        next_path.write_text(json.dumps(next_harness, indent=2, sort_keys=True) + "\n",
+                                             encoding="utf-8")
+                        note(f"Next proposed harness: {next_path}")
+            except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+                note(f"Trial could not start: {error}", "error")
     input("Press Enter to return to the test menu: ")
     return 0

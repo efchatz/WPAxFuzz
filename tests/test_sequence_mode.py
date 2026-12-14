@@ -29,7 +29,7 @@ class SequenceModeTests(unittest.TestCase):
                 Path("src/config.json").write_text(json.dumps(config))
                 with patch("sys.stdout", new_callable=io.StringIO), patch("setup.main", return_value=0) as wizard, patch.object(
                     sequence_mode, "observe_pair", return_value=report,
-                ) as observe, patch("builtins.input", side_effect=["", ""]):
+                ) as observe, patch("builtins.input", side_effect=["", "", ""]):
                     self.assertEqual(sequence_mode.run_observer_mode(), 0)
                 wizard.assert_not_called()
                 observe.assert_called_once()
