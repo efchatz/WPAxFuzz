@@ -6,6 +6,7 @@ import json
 
 from link_state_observer import normalize_mac
 from harness_templates import enrich_harness
+from local_harness_agent import run_local_agent
 
 
 def _step(kind, sender, receiver, *, observed, evidence=None):
@@ -16,7 +17,7 @@ def _step(kind, sender, receiver, *, observed, evidence=None):
     return result
 
 
-def build_initial_harness(report):
+def build_initial_harness(report, *, use_local_agent=False):
     """Return a bounded plan; never construct or transmit 802.11 packets."""
     if report.get("format") != 1 or not isinstance(report.get("target_profile"), dict):
         raise ValueError("a format-1 observation report with target_profile is required")
@@ -135,4 +136,8 @@ def build_initial_harness(report):
                    "Observed frames do not prove peer acceptance",
                    "Missing association frames leave negotiated security unknown"],
     }
+    if use_local_agent:
+        harness = run_local_agent(report, harness)
+    else:
+        harness["agent"] = {"backend": "rule_catalog", "status": "deterministic"}
     return enrich_harness(harness, report)

@@ -103,7 +103,8 @@ def run_observer_mode():
 
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    harness = build_initial_harness(report)
+    note("Asking the local harness agent; the rule catalog remains available if it is offline.")
+    harness = build_initial_harness(report, use_local_agent=True)
     harness_path = capture_path.with_name(capture_path.stem + "-harness.json")
     harness_path.write_text(json.dumps(harness, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     section("2 / 2  Link-state estimate and initial harness")
@@ -115,6 +116,7 @@ def run_observer_mode():
                        ("AP advertisements", len(profile["ap_advertisements"])),
                        ("STA requests", len(profile["sta_association_requests"])),
                        ("Channel at end", report["capture_channel_end"]),
+                       ("Agent", harness["agent"]["status"]),
                        ("Report", str(report_path)), ("Capture", str(capture_path)),
                        ("Harness", str(harness_path))))
     for item in report["evidence"][-8:]:

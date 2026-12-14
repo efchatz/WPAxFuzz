@@ -89,7 +89,7 @@ def enrich_harness(harness, report):
         seed["baseline"] = {"status": "incomplete" if blockers else "review_required",
                             "source": "standards_constrained_template",
                             "packet_bytes_available": False}
-        seed["lineage"] = {"generation": 0, "parent": None, "mutation": None}
+        seed.setdefault("lineage", {"generation": 0, "parent": None, "mutation": None})
         seed["allowed_refinements"] = ["insert_frame", "remove_frame", "reorder_frame",
                                        "repeat_frame", "change_frame_family", "mutate_field",
                                        "change_timing"]

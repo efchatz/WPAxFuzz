@@ -1,0 +1,117 @@
+"""Optional local-model proposal for an offline, state-conditioned harness."""
+
+import json
+import os
+from urllib.error import URLError
+from urllib.request import Request, urlopen
+
+
+MODEL = "qwen3:1.7b"
+ENDPOINT = "http://127.0.0.1:11434/api/chat"
+MAX_STEPS = 6
+
+
+def _action_key(step):
+    return f"{step['frame']}:{step['sender']}"
+
+
+def _expected_for(step, seed):
+    for index, original in enumerate(seed["steps"]):
+        if _action_key(original) == _action_key(step):
+            return dict(seed["expected_observations"][index])
+    raise ValueError("step is not in the approved action catalog")
+
+
+def apply_proposal(harness, proposal):
+    """Apply only actions already approved by the state-aware rule catalog."""
+    if not isinstance(proposal, dict):
+        raise ValueError("agent proposal must be an object")
+    seed = next((item for item in harness["seeds"] if item["id"] == proposal.get("seed_id")), None)
+    if seed is None or not seed["steps"]:
+        raise ValueError("agent selected a seed with no approved actions")
+    requested = proposal.get("sequence")
+    if not isinstance(requested, list) or not 1 <= len(requested) <= MAX_STEPS:
+        raise ValueError("agent sequence length is outside 1–6 steps")
+    catalog = {_action_key(step): step for step in seed["steps"]}
+    if any(not isinstance(key, str) or key not in catalog for key in requested):
+        raise ValueError("agent proposed an action outside the state-aware catalog")
+    hypothesis = proposal.get("hypothesis")
+    if not isinstance(hypothesis, str) or not 1 <= len(hypothesis.strip()) <= 240:
+        raise ValueError("agent hypothesis is missing or too long")
+    steps = [dict(catalog[key]) for key in requested]
+    expected = []
+    for index, step in enumerate(steps):
+        item = _expected_for(step, seed)
+        item["after_step"] = index
+        expected.append(item)
+    seed["steps"] = steps
+    seed["expected_observations"] = expected
+    seed["agent_rationale"] = hypothesis.strip()
+    seed["lineage"] = {"generation": 0, "parent": None,
+                       "mutation": "local_model_initial_order"}
+    return seed["id"]
+
+
+def propose_with_ollama(report, harness, *, endpoint=ENDPOINT, model=MODEL):
+    """Send compact evidence to a loopback model; never send raw packets."""
+    choices = {seed["id"]: sorted({_action_key(step) for step in seed["steps"]})
+               for seed in harness["seeds"] if seed["steps"]}
+    if not choices:
+        return None
+    schema = {
+        "type": "object", "additionalProperties": False,
+        "required": ["seed_id", "sequence", "hypothesis"],
+        "properties": {
+            "seed_id": {"type": "string", "enum": list(choices)},
+            "sequence": {"type": "array", "minItems": 1, "maxItems": MAX_STEPS,
+                         "items": {"type": "string", "enum": sorted({a for values in choices.values() for a in values})}},
+            "hypothesis": {"type": "string", "maxLength": 240},
+        },
+    }
+    summary = {
+        "state": harness["observed_state"], "target_channel": harness["target"]["channel"],
+        "pair_event_counts": report["target_profile"].get("pair_event_counts", {}),
+        "ap_ie_ids": sorted({ie for adv in report["target_profile"].get("ap_advertisements", [])
+                              for ie in adv.get("ie_ids", []) if isinstance(ie, int)}),
+        "allowed_actions_by_seed": choices,
+    }
+    request_body = {
+        "model": model, "stream": False, "format": schema, "think": False,
+        "options": {"temperature": 0.2, "num_ctx": 2048, "num_predict": 160},
+        "messages": [
+            {"role": "system", "content": (
+                "You propose a review-only 802.11 sequence. Use only one seed's listed actions, "
+                "in any order with repetition. The target's observed state is uncertain. "
+                "A legitimate baseline is not yet established. Do not claim a disconnect is proven. "
+                "Return only the requested JSON fields.")},
+            {"role": "user", "content": json.dumps(summary, sort_keys=True)},
+        ],
+    }
+    request = Request(endpoint, data=json.dumps(request_body).encode("utf-8"),
+                      headers={"Content-Type": "application/json"}, method="POST")
+    with urlopen(request, timeout=90) as response:
+        body = json.load(response)
+    proposal = json.loads(body["message"]["content"])
+    if proposal.get("seed_id") not in choices:
+        raise ValueError("agent selected an unavailable seed")
+    if any(action not in choices[proposal["seed_id"]] for action in proposal.get("sequence", [])):
+        raise ValueError("agent mixed actions from different state/role catalogs")
+    return proposal
+
+
+def run_local_agent(report, harness):
+    """Annotate the plan and use the deterministic result on model failure."""
+    model = os.environ.get("WPAXFUZZ_AGENT_MODEL", MODEL)
+    try:
+        proposal = propose_with_ollama(report, harness, model=model)
+        if proposal is None:
+            harness["agent"] = {"backend": "local_ollama", "model": model,
+                                "status": "no_eligible_seed"}
+            return harness
+        selected = apply_proposal(harness, proposal)
+        harness["agent"] = {"backend": "local_ollama", "model": model,
+                            "status": "accepted", "selected_seed": selected}
+    except (OSError, URLError, TimeoutError, ValueError, KeyError, TypeError) as error:
+        harness["agent"] = {"backend": "local_ollama", "model": model,
+                            "status": "fallback", "reason": str(error)[:200]}
+    return harness
