@@ -84,6 +84,7 @@ class SequenceTrialTests(unittest.TestCase):
         heartbeat = Mock()
         heartbeat.baseline.return_value = False
         sender = Mock()
+        ready_states = []
         previous = os.getcwd()
         with tempfile.TemporaryDirectory() as directory:
             try:
@@ -95,8 +96,10 @@ class SequenceTrialTests(unittest.TestCase):
                 )), patch.object(sequence_trial, "local_ipv4_for_target", return_value="192.0.2.92"):
                     result, path = sequence_trial.run_bounded_trial(
                         config(), report(), harness, Path("old.pcap"), sender=sender, pause=lambda _: None,
+                        ready=lambda _url: ready_states.append(heartbeat.start.called),
                     )
                 self.assertEqual(result["status"], "baseline_unhealthy")
+                self.assertEqual(ready_states, [True])
                 self.assertEqual(json.loads(path.read_text())["frames_sent"], 0)
                 sender.assert_not_called()
             finally:

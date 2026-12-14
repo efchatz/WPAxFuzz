@@ -146,7 +146,12 @@ def run_observer_mode():
                 url = f"http://{local_ipv4_for_target(target_ip)}:{int(monitor['PORT'])}/"
                 note(f"Keep the heartbeat page open on the selected STA: {url}")
                 note("The trial sends at most four frames, then watches the target for 15 seconds.")
-                result, trial_path = run_bounded_trial(config, report, harness, capture_path)
+                result, trial_path = run_bounded_trial(
+                    config, report, harness, capture_path,
+                    ready=lambda active_url: input(
+                        f"Heartbeat server is ready at {active_url}. Open it on the target, then press Enter: "
+                    ),
+                )
                 details("Trial result", (("Status", result["status"]),
                                          ("Frames sent", result["frames_sent"]),
                                          ("Event log", result["event_log"]),

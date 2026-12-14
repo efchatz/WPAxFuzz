@@ -164,7 +164,8 @@ def propose_next_harness(report, previous, result):
     return next_harness
 
 
-def run_bounded_trial(config, report, harness, capture_path, *, sender=None, pause=sleep):
+def run_bounded_trial(config, report, harness, capture_path, *, sender=None, pause=sleep,
+                      ready=lambda _url: None):
     """One no-transmission control, one short sequence, and observation."""
     from scapy.all import sendp
 
@@ -202,6 +203,7 @@ def run_bounded_trial(config, report, harness, capture_path, *, sender=None, pau
     try:
         heartbeat.start()
         result["heartbeat_url"] = f"http://{local_ipv4_for_target(target_ip)}:{port}/"
+        ready(result["heartbeat_url"])
         if not heartbeat.baseline(timeout=30):
             result["status"] = "baseline_unhealthy"
             events.write("baseline_unhealthy")
