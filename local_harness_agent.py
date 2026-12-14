@@ -2,6 +2,8 @@
 
 import json
 import os
+from hashlib import sha256
+from pathlib import Path
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
@@ -9,6 +11,15 @@ from urllib.request import Request, urlopen
 MODEL = "qwen3:1.7b"
 ENDPOINT = "http://127.0.0.1:11434/api/chat"
 MAX_STEPS = 6
+KNOWLEDGE_PATH = Path(__file__).with_name("agent_knowledge") / "ieee80211_2024_core.json"
+
+
+def load_knowledge():
+    raw = KNOWLEDGE_PATH.read_bytes()
+    pack = json.loads(raw)
+    if pack.get("format") != 1 or not pack.get("rules"):
+        raise ValueError("invalid local 802.11 knowledge pack")
+    return pack, sha256(raw).hexdigest()
 
 
 def _action_key(step):
@@ -58,6 +69,7 @@ def propose_with_ollama(report, harness, *, endpoint=ENDPOINT, model=MODEL):
                for seed in harness["seeds"] if seed["steps"]}
     if not choices:
         return None
+    knowledge, _ = load_knowledge()
     schema = {
         "type": "object", "additionalProperties": False,
         "required": ["seed_id", "sequence", "hypothesis"],
@@ -74,14 +86,20 @@ def propose_with_ollama(report, harness, *, endpoint=ENDPOINT, model=MODEL):
         "ap_ie_ids": sorted({ie for adv in report["target_profile"].get("ap_advertisements", [])
                               for ie in adv.get("ie_ids", []) if isinstance(ie, int)}),
         "allowed_actions_by_seed": choices,
+        "standard_rulebook": {"name": knowledge["name"],
+                              "source_pdf_sha256": knowledge["source"]["local_pdf_sha256"],
+                              "scope": knowledge["scope"],
+                              "rules": [{"id": rule["id"], "clause": rule["clause"],
+                                         "text": rule["text"]} for rule in knowledge["rules"]]},
     }
     request_body = {
         "model": model, "stream": False, "format": schema, "think": False,
-        "options": {"temperature": 0.2, "num_ctx": 2048, "num_predict": 160},
+        "options": {"temperature": 0.2, "num_ctx": 4096, "num_predict": 160},
         "messages": [
             {"role": "system", "content": (
                 "You propose a review-only 802.11 sequence. Use only one seed's listed actions, "
                 "in any order with repetition. The target's observed state is uncertain. "
+                "Use the supplied standard-derived rulebook as constraints. Do not invent a state transition. "
                 "A legitimate baseline is not yet established. Do not claim a disconnect is proven. "
                 "Return only the requested JSON fields.")},
             {"role": "user", "content": json.dumps(summary, sort_keys=True)},
@@ -107,11 +125,18 @@ def run_local_agent(report, harness):
         if proposal is None:
             harness["agent"] = {"backend": "local_ollama", "model": model,
                                 "status": "no_eligible_seed"}
-            return harness
-        selected = apply_proposal(harness, proposal)
-        harness["agent"] = {"backend": "local_ollama", "model": model,
-                            "status": "accepted", "selected_seed": selected}
+        else:
+            selected = apply_proposal(harness, proposal)
+            harness["agent"] = {"backend": "local_ollama", "model": model,
+                                "status": "accepted", "selected_seed": selected}
     except (OSError, URLError, TimeoutError, ValueError, KeyError, TypeError) as error:
         harness["agent"] = {"backend": "local_ollama", "model": model,
                             "status": "fallback", "reason": str(error)[:200]}
+    try:
+        knowledge, knowledge_hash = load_knowledge()
+        harness["agent"]["knowledge"] = {"name": knowledge["name"],
+                                           "sha256": knowledge_hash,
+                                           "source_pdf_sha256": knowledge["source"]["local_pdf_sha256"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
     return harness

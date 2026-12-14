@@ -1,0 +1,60 @@
+{
+  "format": 1,
+  "name": "ieee80211_2024_core_mac_rules",
+  "source": {
+    "title": "IEEE Std 802.11-2024",
+    "local_pdf_sha256": "7ecedea3e3523b1f0e3d94d1790d64759cdaad0b1356e54eeccb788cc3f08902",
+    "note": "Paraphrased, focused rules from the user's local copy. Printed page numbers are used."
+  },
+  "scope": "Nonmesh infrastructure AP-STA pair; do not generalize to DMG, FILS, PASN, MLO, or IBSS without additional rules.",
+  "rules": [
+    {
+      "id": "STATE_1_TO_4",
+      "clause": "11.3.1",
+      "printed_pages": [2517, 2518],
+      "text": "State 1 is unauthenticated and unassociated; State 2 is authenticated and unassociated; State 3 is associated with RSNA authentication pending and the controlled port blocked; State 4 is associated with RSNA established or not required and the controlled port unblocked or absent. State is maintained per peer pair."
+    },
+    {
+      "id": "STATE_1A_EXCEPTION",
+      "clause": "11.3.1-11.3.3",
+      "printed_pages": [2517, 2518, 2519, 2521],
+      "text": "PASN introduces State 1a. A generic four-state planner must not apply its ordinary authentication and frame-class assumptions to a link using PASN."
+    },
+    {
+      "id": "FRAME_CLASSES",
+      "clause": "11.3.3",
+      "printed_pages": [2518, 2520, 2521],
+      "text": "State 1 permits Class 1; State 2 permits Classes 1 and 2; States 3 and 4 permit Classes 1, 2, and 3. In an infrastructure BSS, probe request/response, authentication, and RTS/CTS/ACK are Class 1; association and disassociation are Class 2; infrastructure data and most non-public action frames are Class 3, subject to the clause's exceptions."
+    },
+    {
+      "id": "AUTH_AND_ASSOC",
+      "clause": "11.3.2, 11.3.4.1, 11.3.5.1",
+      "printed_pages": [2519, 2521, 2524],
+      "text": "Successful non-PASN authentication can move State 1 to 2. Successful association can move State 2 to 3 when RSNA follows, or to 4 when no later RSNA gate applies. Security completion can move 3 to 4. A passive response alone does not establish peer acceptance or completed security."
+    },
+    {
+      "id": "DISASSOC_AND_DEAUTH",
+      "clause": "11.3.4.5, 11.3.5.1, 11.3.5.9",
+      "printed_pages": [2524, 2536],
+      "text": "An accepted deauthentication can reset the peer relationship to State 1. An accepted disassociation of an ordinary non-FILS associated STA moves it to State 2. FILS and DMG cases have different details. Observing a notification frame does not prove that it passed protection checks or changed state."
+    },
+    {
+      "id": "PMF_GATE",
+      "clause": "12.6.17",
+      "printed_pages": [3033],
+      "text": "Management frame protection is negotiated only when both peers indicate capability. On a protected link, unprotected individually addressed deauthentication, disassociation, and robust action frames are discarded under the stated key-establishment conditions. AP beacon capability alone does not establish the selected STA's negotiated PMF status."
+    },
+    {
+      "id": "PAIR_OBSERVATION_LIMIT",
+      "clause": "11.3.1-11.3.3",
+      "printed_pages": [2518, 2521],
+      "text": "Data traffic in a partial passive capture suggests an active association but cannot, by itself, distinguish State 3 from State 4 or reconstruct the earlier association exchange."
+    },
+    {
+      "id": "FINDING_INTERPRETATION",
+      "clause": "11.3.2, 11.3.3, 12.6.17",
+      "printed_pages": [2519, 2520, 3033],
+      "text": "Ordinary frame exchanges are not expected to disconnect a healthy associated STA. A reproducible loss after such a sequence is an experimental finding requiring independent confirmation and controls, not proof from frame capture alone."
+    }
+  ]
+}

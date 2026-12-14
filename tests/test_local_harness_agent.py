@@ -1,7 +1,9 @@
+import io
+import json
 import unittest
 from unittest.mock import patch
 
-from local_harness_agent import apply_proposal, run_local_agent
+from local_harness_agent import load_knowledge, propose_with_ollama
 from sequence_harness import build_initial_harness
 
 
@@ -19,6 +21,26 @@ def active_report():
 
 
 class LocalAgentTests(unittest.TestCase):
+    def test_standard_rulebook_is_sent_as_compact_grounding(self):
+        report = active_report()
+        harness = build_initial_harness(report)
+        response = {"message": {"content": json.dumps({
+            "seed_id": "active_link_cross_family",
+            "sequence": ["probe_request:fuzzer", "rts:fuzzer"],
+            "hypothesis": "Check for unexpected loss",
+        })}}
+        with patch("local_harness_agent.urlopen", return_value=io.BytesIO(
+            json.dumps(response).encode("utf-8"),
+        )) as call:
+            proposal = propose_with_ollama(report, harness)
+        body = json.loads(call.call_args.args[0].data)
+        pack, digest = load_knowledge()
+        self.assertEqual(len(digest), 64)
+        self.assertEqual(len(pack["source"]["local_pdf_sha256"]), 64)
+        self.assertEqual(body["messages"][1]["content"].count("PMF_GATE"), 1)
+        self.assertNotIn(report["ap"], body["messages"][1]["content"])
+        self.assertEqual(proposal["seed_id"], "active_link_cross_family")
+
     def test_valid_local_proposal_reorders_only_approved_actions(self):
         proposal = {"seed_id": "active_link_cross_family",
                     "sequence": ["rts:fuzzer", "probe_request:fuzzer", "rts:fuzzer"],
