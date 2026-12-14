@@ -43,7 +43,7 @@ class SequenceModeTests(unittest.TestCase):
                 harnesses = list(Path("Logs").glob("link-observation-*-harness.json"))
                 self.assertEqual(len(harnesses), 1)
                 self.assertEqual(json.loads(harnesses[0].read_text())["seeds"][0]["id"],
-                                 "insufficient_evidence")
+                                 "state_evidence_needed")
             finally:
                 os.chdir(previous)
 

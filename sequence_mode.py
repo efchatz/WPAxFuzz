@@ -121,7 +121,7 @@ def run_observer_mode():
         print(f"  {item['kind']}: {item['interpretation']}")
     for seed in harness["seeds"]:
         frames = " -> ".join(step["frame"] for step in seed["steps"]) or "none"
-        note(f"Harness {seed['id']} ({seed['validation']['status']}): station candidates {frames}")
+        note(f"Harness {seed['id']} ({seed['validation']['status']}): candidate sequence {frames}")
         if seed["expected_observations"]:
             expected = " -> ".join(item["frame"] for item in seed["expected_observations"])
             note(f"  Expected AP observations: {expected}")
